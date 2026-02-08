@@ -1,0 +1,13 @@
+"0","recidivism_ga<- read_csv(""D:/UPenn CPLN/Year 1 Spring/CPLN 5920 PPA/Lecture/WEEK11/NIJ_s_Recidivism_Challenge_Full_Dataset_20240407.csv"")"
+"1","[1mRows: [22m[34m25835[39m [1mColumns: [22m[34m54[39m
+"
+"1","[36m──[39m [1mColumn specification[22m [36m─────────────────────────────────────────────────────[39m
+[1mDelimiter:[22m "",""
+[31mchr[39m (22): Gender, Race, Age_at_Release, Supervision_Level_First, Educatio...
+[32mdbl[39m (11): ID, Residence_PUMA, Supervision_Risk_Score_First, Avg_Days_per_...
+[33mlgl[39m (21): Gang_Affiliated, Prior_Arrest_Episodes_DVCharges, Prior_Arrest_...
+"
+"1","
+[36mℹ[39m Use `spec()` to retrieve the full column specification for this data.
+[36mℹ[39m Specify the column types or set `show_col_types = FALSE` to quiet this message.
+"

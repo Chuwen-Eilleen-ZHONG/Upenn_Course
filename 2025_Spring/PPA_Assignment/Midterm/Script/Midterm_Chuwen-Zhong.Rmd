@@ -1,0 +1,520 @@
+---
+title: "Midterm- Model for Home Prices in Charlotte"
+author: "Chuwen Zhong"
+date: "2025-03-09"
+output:
+  html_document: 
+    theme: "flatly"
+    highlight: tango
+---
+
+```{r setup, include=FALSE, message=FALSE}
+library(dplyr)
+library(sf)
+library(ggplot2)
+library(corrplot)
+library(patchwork)
+library(units)
+library(fastDummies)
+library(tidycensus)
+library(stargazer)
+library(car)
+library(MASS)
+library(reshape2)
+library(viridis) 
+library(gridExtra)
+library(caret)
+library(spdep)
+options(scipen=999)
+```
+
+## **1.Data Collection & Exploration**
+**1.Load & Clean Data**
+```{r load, message=FALSE,include=FALSE}
+#Import studentData.geojson
+sale<-st_read("../Data/studentData.geojson")
+school<-st_read("../Data/Schools_(points).geojson")
+park<-st_read("../Data/Park_Boundaries.geojson")
+incidents<-st_read("../Data/CMPD_Incidents.geojson")
+```
+
+**2. Feature Engineering**
+```{r adding new variables, message=FALSE,results="hide"}
+# Transform skewed variables if necessary (e.g., log(price))
+hist(sale$price) #有严重长尾效应
+#新建一列log transfer price
+sale$log_price<-log(sale$price)
+hist(sale$log_price) 
+
+# Create new spatial features (distance to parks, crime rates, etc.)
+#先处理一下数据,转一下北卡的坐标系
+charsale<-sale %>% 
+  filter(city=="CHARLOTTE") %>% 
+  st_transform(crs=2263)
+
+#房屋年限
+charsale$age<-2025 - charsale$yearbuilt
+charsale <- charsale %>%
+  filter(age < 1000)
+
+#添加新的地理信息变量
+# 1） property 15分钟步行圈内学校的数量
+school<-school %>% 
+  st_transform(crs=2263)
+
+charsale$walk_buffer <- st_buffer(charsale$geometry, dist = 4100)
+charsale$school_count <- st_intersects(charsale$walk_buffer, school$geometry, sparse = FALSE) %>%
+  rowSums()
+
+# 2） property到达最近公园边界的距离
+park<-park %>% 
+  st_transform(crs=2263)
+
+nearest_park_index <- st_nearest_feature(charsale$geometry, park$geometry)
+charsale$nearest_park_id <- nearest_park_index
+charsale$dist_to_nearest_park <- st_distance(
+  charsale$geometry, 
+  park$geometry[charsale$nearest_park_id], 
+  by_element = TRUE
+)
+
+# 3) property 5分钟步行圈内犯罪记录的个数
+incidents <- st_transform(incidents, crs = 2263)
+
+Crimes <- incidents %>%
+  filter(HIGHEST_NIBRS_DESCRIPTION %in% c(
+    "Murder",
+    "Negligent Manslaughter",
+    "Justifiable Homicide",
+    "Aggravated Assault",
+    "Kidnapping",
+    "Forcible Rape",
+    "Forcible Fondling",
+    "Forcible Sodomy",
+    "Sexual Assault With Object",
+    "Human Trafficking, Commercial Sex Acts",
+    "Human Trafficking, Involuntary Servitude"
+  ))
+
+charsale$walk_buffer5min <- st_buffer(charsale$geometry, dist = 1320)
+charsale$crime_count <- st_intersects(charsale$walk_buffer5min, Crimes$geometry, sparse = FALSE) %>%
+  rowSums()
+
+
+# Consider adding interaction terms (e.g., house size × land area), dummy variables, and engineered categorical variables (castle!).
+# 1)interaction terms: heatedarea * bedrooms 
+charsale$areabed<-charsale$heatedarea * charsale$bedrooms
+charsale <- charsale %>%
+  mutate(actype_grouped = case_when(
+    actype == "AC-CENTRAL" ~ "CENTRAL_AC",
+    actype %in% c("AC-NONE", "HEAT - NONE") ~ "NO_AC",
+    TRUE ~ "OTHER_AC"
+  ))
+
+# 2) dummy variables:  有中央空调/没有空调/其他空调
+charsale <- charsale %>%
+  mutate(has_central_ac = ifelse(actype_grouped == "CENTRAL_AC", 1, 0),
+         has_no_ac = ifelse(actype_grouped == "NO_AC", 1, 0),
+         has_other_ac = ifelse(actype_grouped == "OTHER_AC", 1, 0))
+
+# 3) categorical variables: bldggrade 住房质量？
+charsale <- charsale %>%
+  mutate(
+    bldggrade_group = case_when(
+      bldggrade == "AVERAGE"    ~ "AVERAGE",    
+      bldggrade == "GOOD"       ~ "GOOD",       
+      bldggrade == "VERY GOOD"  ~ "VERY_GOOD",  
+      bldggrade %in% c("CUSTOM", "EXCELLENT") ~ "HIGH_OTHER",  
+      bldggrade %in% c("FAIR", "MINIMUM")      ~ "LOW_OTHER",   
+      TRUE                      ~ NA_character_  
+    )
+  )
+charsale <- charsale %>%
+  mutate(
+    bldggrade_group_GOOD = ifelse(bldggrade_group == "GOOD", 1, 0),
+    bldggrade_group_VERY_GOOD = ifelse(bldggrade_group == "VERY_GOOD", 1, 0),
+    bldggrade_group_HIGH_OTHER = ifelse(bldggrade_group == "HIGH_OTHER", 1, 0),
+    bldggrade_group_LOW_OTHER = ifelse(bldggrade_group == "LOW_OTHER", 1, 0)
+  )
+
+```
+
+**3. Summary Statistics & Correlations**
+```{r a correlation matrix,message=FALSE}
+# Generate a correlation matrix to explore relationships.
+ # select vars
+charsale_selected <- charsale %>%
+  dplyr::select(log_price, heatedarea, bedrooms, fullbaths, units, areabed, age,school_count, dist_to_nearest_park, crime_count, 
+                has_central_ac, has_no_ac, bldggrade_group_VERY_GOOD) %>% 
+  st_drop_geometry()
+
+
+cor_matrix <- cor(charsale_selected, use = "complete.obs",method = "pearson")
+
+print(cor_matrix)
+
+# 绘制举证热图
+cor_melted <- melt(cor_matrix)
+
+ggplot(cor_melted, aes(Var2, Var1, fill = value)) +
+  geom_tile(color = "white") +  
+  geom_text(aes(label = round(value, 2)), color = "black", size = 2) +  
+  scale_fill_viridis(option = "C", limits = c(-1, 1)) +  
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+        axis.text.y = element_text(size = 10)) +
+  labs(title = "Correlation Across Numeric Variables",
+       fill = "Corr")  
+```
+从相关矩阵分析来看，影响房价（log_price）的最重要因素包括可加热面积 (heatedarea)、完整浴室数 (fullbaths)、犯罪记录数 (crime_count) 以及住房质量（bldggrade_group_VERY_GOOD）。其中，面积和浴室数量对房价呈现较强的正相关关系，而犯罪率较高的地区房价普遍较低，这与预期相符。此外，中央空调（has_central_ac）对房价有轻度正向影响，而没有空调（has_no_ac）的房屋价格略低，但影响不大。
+
+在变量之间的共线性分析中，发现 heatedarea 和 areabed 之间存在极高相关性（0.93），说明 areabed 可能是 heatedarea 的变体，建议删除 areabed 以降低冗余。此外，has_central_ac 和 has_no_ac 之间的相关性达到 -0.95，属于完全互斥的变量，建议保留 has_central_ac，并删除 has_no_ac。其他变量的共线性问题相对较小，但需要注意 heatedarea 与 fullbaths 的相关性较高（0.79），可能需要在回归模型中进一步评估其影响。此外，school_count（步行15分钟内的学校数量）与 dist_to_nearest_park（距离最近公园的距离）对房价的相关性较低，可能并非线性关系。
+```{r four scatterplots,message=FALSE,results="hide"}
+#Include four scatterplots of home prices vs. key predictors (including at least two new spatial variables).
+#处理一下数据，把有单位的值都先换成num
+charsale$dist_to_nearest_park <- as.numeric(charsale$dist_to_nearest_park)
+
+# home price vs. heatedarea
+p1 <- ggplot(charsale, aes(x = heatedarea, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +  
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) +
+  labs(title = "A. Heated Area vs. Home Price", 
+       x = "Heated Area (sq ft)", 
+       y = "Log Home Price")
+
+# home price vs. fullbaths
+p2 <- ggplot(charsale, aes(x = fullbaths, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "B. Full Baths vs. Home Price", 
+       x = "Number of Full Baths", 
+       y = "Log Home Price")
+
+#home price vs. dist_to_nearest_park
+p3 <- ggplot(charsale, aes(x = dist_to_nearest_park, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "C. Distance to Nearest Park vs. Home Price", 
+       x = "Log Distance to Nearest Park (meters)", 
+       y = "Log Home Price")
+
+#home price vs. count of shcool within 15min walkshed
+p4 <- ggplot(charsale, aes(x = school_count, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "D. Number of Schools Nearby vs. Home Price", 
+       x = "Number of Schools", 
+       y = "Log Home Price")
+
+#home price vs. count of crimes within 5min walkshed
+p5 <- ggplot(charsale, aes(x = crime_count, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "D. Number of crimes Nearby vs. Home Price", 
+       x = "Number of crimes", 
+       y = "Log Home Price")
+
+#home price vs. age
+p6 <- ggplot(charsale, aes(x = age, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "D. Built Age vs. Home Price", 
+       x = "Built Age", 
+       y = "Log Home Price")
+
+
+
+final_plot <- (p1 | p2 | p3) / (p4 | p5 | p6)
+
+
+final_plot
+
+```
+图表显示，房价与可加热面积（heatedarea）和完整浴室数（fullbaths）呈强正相关，即面积越大、浴室越多，房价越高。同时，住房质量（bldggrade_group_VERY_GOOD）也与房价正相关，高质量房屋价格更高。
+
+犯罪率（crime_count）与房价呈较强负相关，即犯罪率高的地区房价较低。
+
+相比之下，房价与最近公园距离（dist_to_nearest_park）和学校数量（school_count）的相关性较弱，说明这些因素对房价的直接影响有限，可能需要进一步探索其非线性关系。
+
+**4.Mapping**
+```{r Create one map of home prices, message=FALSE,results="hide"}
+# Create one map of home prices.
+Charlotte <- get_acs(
+  geography = "tract",
+  variables = "B25077_001",
+  state = "NC",
+  year = 2021,
+  geometry = TRUE
+) %>% 
+  filter(grepl("Mecklenburg", NAME))
+
+Charlotte<-Charlotte %>% 
+  st_transform(crs = 2263)
+
+# 直接用price点数据
+price_breaks <- quantile(charsale$price, probs = seq(0, 1, length.out = 6), na.rm = TRUE)
+
+charsale$price_category <- cut(charsale$price,
+                               breaks = price_breaks,
+                               labels = paste0("$", round(price_breaks[-1], 0)),  
+                               include.lowest = TRUE)
+
+ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  # 底图
+  geom_sf(data = charsale, aes(color = price_category), alpha = 0.4, size = 1, shape = 16) +  # 实心点
+  scale_color_manual(name = "Home Price",
+                     values = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027")) +
+  labs(title = "Home Prices in Charlotte",
+       subtitle = "Each point represents a home sale",
+       caption = "Data: ACS 2021 & Local Sales") +
+  theme_void()
+
+# 这个要用spatial join，显示每个census tract? [不需要的话到时候去掉]
+price_by_tract <- st_join(charsale, Charlotte, join = st_intersects)
+
+tract_avg_price <- price_by_tract %>%
+  group_by(GEOID) %>%
+  summarise(mean_price = mean(price, na.rm = TRUE))
+
+Charlotte <- Charlotte %>%
+  mutate(GEOID = as.character(GEOID))  
+
+tract_avg_price_df <- tract_avg_price %>% 
+  st_drop_geometry() %>%
+  mutate(GEOID = as.character(GEOID))
+
+Charlotte <- left_join(Charlotte, tract_avg_price_df, by = "GEOID")
+
+# 计算房价的分位数，定义 5 级颜色区间
+price_breaks <- pretty(range(Charlotte$mean_price, na.rm = TRUE), n = 5)  
+price_breaks <- round(price_breaks, 0)  
+
+ggplot() +
+  geom_sf(data = Charlotte, aes(fill = mean_price), color = "white") +
+  scale_fill_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                       name = "Mean Home Price", 
+                       limits = c(min(Charlotte$mean_price, na.rm = TRUE), 
+                                  max(Charlotte$mean_price, na.rm = TRUE)),
+                       breaks = price_breaks,  
+                       labels = price_breaks) +  
+  guides(fill = guide_colorbar(barwidth = 1.5,  
+                               barheight = 15,  
+                               title.position = "top",  
+                               label.position = "right")) +  
+  labs(title = "Home Prices by Census Tract in Charlotte",
+       subtitle = "Each tract shows the average home price",
+       caption = "Data: ACS 2021 & Local Sales") +
+  theme_void()
+```
+```{r Create three maps of independent variables,results="hide"}
+# Create three maps of independent variables
+p_baths <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") + 
+  geom_sf(data = charsale, aes(color = fullbaths), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Full Baths") +
+  labs(title = "Full Baths",
+       caption = "Data: Local Sales") +
+  theme_void()+
+  theme(plot.title = element_text(size = 10))
+
+p_heatedarea <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = heatedarea), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Heated Area (sq ft)") +
+  labs(title = "Heated Area",
+       caption = "Data: Local Sales") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_age <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = age), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Age") +
+  labs(title = "Building Age",
+       caption = "Data: Local Sales") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_crime <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = crime_count), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Crime Count") +
+  labs(title = "Crime Incidents",
+       caption = "Data: Local Sales & Crime Reports") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_school <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = school_count), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Schools Nearby") +
+  labs(title = "Schools Nearby",
+       caption = "Data: Local Sales & Education Dept.") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_park <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = dist_to_nearest_park), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Distance to Park") +
+  labs(title = "Nearest Park",
+       caption = "Data: Local Sales & Parks Dept.") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+
+p_baths
+p_heatedarea
+p_age
+p_crime
+p_school
+p_park
+
+grid.arrange(p_baths, p_heatedarea, 
+             p_age, p_crime, 
+             p_school, p_park, 
+             ncol = 2) 
+```
+
+## **2.Model Building & Evaluation**
+**1.Train-Test Split**
+```{r training and test}
+# plit data into training (80%) and testing (20%) sets.
+set.seed(42)
+
+#必须分层抽样吗？
+train_indices <- createDataPartition(charsale$price_category, p = 0.8, list = FALSE)
+
+train <- charsale[train_indices, ]
+train <- train[!is.na(train$log_price) & !is.infinite(train$log_price), ]
+train$log_price <- log(train$price + 1)
+train$has_central_ac <- as.factor(train$has_central_ac)
+train$bldggrade_group_VERY_GOOD <- as.factor(train$bldggrade_group_VERY_GOOD)
+
+test <- charsale[-train_indices, ]
+test$has_central_ac <- factor(test$has_central_ac, levels = levels(train$has_central_ac))
+test$bldggrade_group_VERY_GOOD <- factor(test$bldggrade_group_VERY_GOOD, levels = levels(train$bldggrade_group_VERY_GOOD))
+```
+
+
+**2.Modeling: Iteratively work on running your OLS model - adding variables and evaluating diagnostics. We don't have to see every iteration! But for your final model:**
+```{r}
+model1 <- lm(log_price ~ heatedarea+fullbaths+units+school_count+has_central_ac+bldggrade_group_VERY_GOOD+crime_count+age+bedrooms,
+                data = train)
+summary(model1)
+stargazer(model1, type = "text", title = "regressioin model 1 summary", digits = 4)
+```
+**Discuss coefficients and model fit**
+The regression model demonstrates a statistically significant relationship between log_price and the selected predictors, with an R² of 0.5588, indicating that 55.88% of the variation in property prices is explained by these variables. The F-statistic (3,411.676, p < 0.01) confirms the overall significance of the model. This suggests a moderate fit, but there is room for improvement.
+
+Several variables have a positive and significant impact on property prices, including heated area, number of full bathrooms, proximity to schools, presence of central air conditioning, and high building quality (bldggrade_group_VERY_GOOD). In contrast, the number of bedrooms, number of units, and distance to the nearest park have a negative and significant effect. The negative effect of bedrooms may indicate multicollinearity with heated area or differences in property layouts.
+
+**Show and interpret basic model diagnostics**
+```{r basic model diagnostics}
+plot(model1)
+vif_values <- vif(model1)
+print(vif_values)
+#用stepmodel看一看有没有需要去掉的变量
+step_model <- stepAIC(model1, direction = "both")
+summary(step_model)
+
+# 残差分析
+ggplot(data.frame(residuals = resid(model1)), aes(x = residuals)) +
+  geom_histogram(binwidth = 0.1, fill = "#F07C4A", color = "black", alpha = 0.7) +
+  labs(title = "Histogram of Residuals", x = "Residuals", y = "Count")
+```
+**Report Mean Absolute Error (MAE), RMSE, and R².**
+```{r Mean Absolute Error (MAE), RMSE, and R²}
+test <- test %>%
+  mutate(
+    log_price_pred = predict(model1, newdata = test),
+    log_price_error = log_price_pred - log_price,
+    log_price_abs_error = abs(log_price_error)
+  ) %>%
+  filter(!is.na(log_price_error) & !is.infinite(log_price_error)) 
+
+
+mae <- mean(test$log_price_abs_error, na.rm = TRUE)
+rmse <- sqrt(mean(test$log_price_error^2, na.rm = TRUE))
+r_squared <- summary(model1)$r.squared
+mae
+rmse
+r_squared
+```
+## **3. Spatial Analysis & Residual Diagnostics**
+**1.Residual Analysis**
+```{r Plot predicted vs. observed prices}
+test <- test %>%
+  mutate(log_price_pred = predict(model1, test))
+
+# Plot predicted vs. observed prices.
+ggplot(test, aes(x = log_price, y = log_price_pred)) +
+  geom_point(alpha = 0.5) +  
+  geom_abline(intercept = 0, slope = 1, color = "#F07C4A", linetype = "dashed") + 
+  labs(title = "Predicted vs. Observed Log Prices",
+       x = "Observed Log Price",
+       y = "Predicted Log Price") +
+  theme_minimal()
+
+```
+The predicted vs. observed log price plot shows that the model performs reasonably well, with most points aligning closely along the 45-degree line. However, it tends to overestimate lower-priced properties and underestimate higher-priced ones, suggesting potential improvements. The variance in prediction errors increases for high-end properties, indicating possible heteroscedasticity. Refining the model with additional features, non-linear transformations, or addressing variance issues could enhance predictive accuracy.
+
+```{r residuals by neighborhood}
+test <- test %>%
+  mutate(residuals = log_price - log_price_pred)
+p_residuals<-ggplot() +
+  geom_sf(data = Charlotte, fill = "grey90", color = "white") +  
+  geom_sf(data = test, aes(color = residuals), size = 1, alpha = 0.2) + 
+scale_color_gradient2(low = "#083D77", mid = "#FEE08B", high = "#D73027", midpoint = 0) +  
+  labs(title = "Residuals Mapped by Neighborhood",
+       subtitle = "Blue = Overestimated, Red = Underestimated",
+       color = "Residuals") +
+  theme_void()
+p_residuals
+
+```
+The residual map shows spatial patterns in the model’s prediction errors. In the central and southeastern areas, the model underestimates property prices (red), suggesting that important factors like proximity to commercial centers or high-demand neighborhoods might be missing. In contrast, some northern and western areas show overestimated prices (blue), which could indicate lower actual market values due to factors like property quality or crime rates not included in the model. The non-random distribution of residuals suggests potential spatial bias, and further analysis, such as Moran’s I test or adding spatial features (e.g., distance to downtown, transit accessibility), could improve the model’s accuracy.
+
+**2.Spatial Autocorrelation of Residuals**
+```{r Compute Moran’s I to test for spatial autocorrelation.}
+test_sf <- test %>% filter(!is.na(residuals))
+coords_test <- st_coordinates(test_sf) 
+neighborList_test <- knn2nb(knearneigh(coords_test, k = 5))  
+spatialWeights_test <- nb2listw(neighborList_test, style = "W")
+
+test_sf <- test_sf %>%
+  mutate(lagPriceError = lag.listw(spatialWeights_test, residuals))
+
+ggplot(test_sf, aes(x = lagPriceError, y = residuals)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE, color = "#F07C4A") + 
+  labs(title = "Spatial Lag of Residuals",
+       x = "Spatially Lagged Residuals",
+       y = "Residuals") +
+  theme_minimal()
+
+moranTest <- moran.test(test_sf$residuals, spatialWeights_test)
+print(moranTest)
+```
+
+**If Moran’s I is significant, discuss why location affects residuals.**
+The highly significant Moran’s I (0.4783, p < 0.0001) suggests strong spatial autocorrelation in residuals, meaning errors are geographically clustered rather than randomly distributed. This indicates that location plays a crucial role in property price predictions.
+
+Several factors may explain this:
+ Omitted Spatial Variables – Missing factors like proximity to commercial centers, transit, or crime rates can cause systematic underestimation in high-value areas and overestimation in declining neighborhoods.
+ Non-Stationary Relationships – The impact of predictors (e.g., bedrooms, heated area) varies by location; a bedroom in a suburban home may not add as much value as in a high-demand urban area.
+Spatial Spillover Effects – Property values are influenced by local market trends and neighborhood characteristics, creating clusters of over- or under-predictions.
+Zoning & Socioeconomic Factors – Differences in regulations, taxes, or gentrification trends may drive location-based pricing variations that the model fails to capture.、
+
+**Explore potential improvements to address spatial dependence.**
+Use Spatial Regression Models
+Spatial Lag Model (SAR): Accounts for price dependencies among neighboring properties.
+Spatial Error Model (SEM): Adjusts for spatially correlated errors.
+
+**Interpretation & Limitations**

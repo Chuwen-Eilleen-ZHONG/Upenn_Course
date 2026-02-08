@@ -1,0 +1,2 @@
+"0","ride.Train <- filter(ride.panel, week >= 43)"
+"0","ride.Test <- filter(ride.panel, week < 43)"

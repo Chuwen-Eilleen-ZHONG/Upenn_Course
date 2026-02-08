@@ -1,0 +1,203 @@
+---
+title: 'Assignment 1: Census Data Analysis'
+author: "Chuwen Zhong"
+date: "2025-02-01"
+output: 
+  html_document: 
+    theme: "flatly"
+    highlight: tango
+---
+### Part 1: Set Up Your R Markdown File (1 point):
+
+Create a new R Markdown filed called "Assignment 1: Census Data Analysis"
+Include your name and date in the YAML header.
+Set the output format to 'html_document' with a theme of your choice.
+
+
+
+
+### Part 2: Retrieving Census Data (1 points):
+• Retrieve 2020 ACS 5-year data for any state of your choosing at the county level. Include the following variables:
+ -Median household income (B19013_001)
+ -Total Population (B01003_001)
+• Add a chunk option to suppress messages and warnings.
+```{r setup, warming=FALSE, message=FALSE}
+library(pacman)
+p_load(tidycensus,tidyverse)
+p_load(tidycensus)
+p_load(stringr)
+```
+
+```{r Retrieving Census Data, warming=FALSE, message=FALSE}
+variables<- load_variables(2020, dataset = "acs5", cache = TRUE)
+
+pop_income <- get_acs(
+  geography="county",
+  variable=c(Median_household_income="B19013_001",Total_Population="B01003_001"),
+  output="wide",
+  state="pa",
+  year=2020
+  )
+
+```
+### Part 3：Processing and Analyzing Data (4 points):
+• Add a new column named MOE_Percentage that calculates the percentage of the margin of error relative to the estimate for median household income (MOE / Estimate * 100).
+
+• Identify counties where MOE_Percentage is greater than 10%. Flag these counties in a new column called 'Unreliable_Estimates'
+
+• Using knitr::kable(), create a table showing the top 5 counties by MOE percentage along with their median household income, margin of error, and MOE percentage.
+
+• Write a short comment in your R Markdown - imagine you are the state's data analyst, and you want to let others know about MOEs and their potential impact on analyses. Use your results to support your comment.
+```{r Processing and Analyzing Data, warming=FALSE, message=FALSE}
+pop_income<-pop_income %>% 
+  mutate(MOE_Percentage=Median_household_incomeM / Median_household_incomeE * 100) %>% 
+  mutate(Unreliable_Estimates=case_when(MOE_Percentage>10~"YES",TRUE~"NO"))
+
+top_5counties_MOE <- pop_income %>%
+  select(NAME, Median_household_incomeE, Median_household_incomeM, MOE_Percentage) %>%
+  arrange(desc(MOE_Percentage)) %>%
+  head(5)
+
+knitr::kable(
+  top_5counties_MOE,
+  caption = "Top 5 Counties by MOE Percentage"
+)
+
+```
+In analyzing the margin of error (MOE) for county median household income in Pennsylvania, I found that the MOE percentage for all counties is below 10%, indicating that the estimates are generally reliable. The five counties with the highest MOE percentage in Pennsylvania are Sullivan County, Carbon County, Pike County, Cameron County, and Forest County, yet all remain under the 10% threshold. These five counties tend to have relatively lower median household incomes in 2020, ranging from $40,000 to $60,000 per year. 
+
+
+### Part 4: Exploring Racial Demographics (4 points)
+• Retrieve 2020 5-year ACS data for the same state at the tract level. Include the following variables:
+
+  -White alone (B03002_003).
+  -Black or African American alone (B03002_004).
+  -Hispanic or Latino (B03002_012).
+  -Total population (B03002_001).
+  
+• Calculate the percentage of each racial group for each county. Reshape the data to long format using pivot_longer()
+
+• Identify the county with the highest percentage of Hispanic or Latino population and display its name
+
+• Use group_by() and summarize () to calculate the average percentage of each racial group across all counties in your state.
+
+• Finally, perform an analysis on the MOEs for the race\ethnicity variables at the tract level. Calculate and flag high MOE tracts and write a small commentary discussing the implications of your findings. As the state's data scientist, provide guidance on when and where other planners might need to pay attention to MOEs or whether it is fine to just drop that field from their analyses. Who might be impacted and in which ways? (1 paragraph max). Support your discussion with your data.
+
+```{r Exploring Racial Demographics, warming=FALSE, message=FALSE}
+# Retrieve 2020 5-year ACS data for the same state at the tract level. Include the following variables
+racialgroup <- get_acs(
+  geography="tract",
+  variable=c(White_alone="B03002_003",
+             Black_or_African_American_alone="B03002_004",
+             Hispanic_or_Latino="B03002_012",
+             Total_population="B03002_001"),
+  output="wide",
+  state="pa",
+  year=2020
+  )
+
+# Calculate the percentage of each racial group for each county. Reshape the data to long format using pivot_longer()
+racialrate_county<-racialgroup %>% 
+  mutate(countyID=str_sub(GEOID, 1, 5)) %>% 
+  group_by(countyID) %>% 
+    summarize(total_white_pop = sum(White_aloneE, na.rm = TRUE),  
+    total_black_pop = sum(Black_or_African_American_aloneE, na.rm = TRUE),  
+    total_His_pop = sum(Hispanic_or_LatinoE, na.rm = TRUE), 
+    total_county_pop = sum(Total_populationE, na.rm = TRUE)  
+  ) %>%
+  mutate(
+    per_white_county = (total_white_pop / total_county_pop) * 100,  
+    per_black_county = (total_black_pop / total_county_pop) * 100,  
+    per_His_county = (total_His_pop / total_county_pop) * 100  
+  )
+
+racialrate_county_long <- racialrate_county %>% 
+  pivot_longer(
+    cols = starts_with("per_"),   
+    names_to = "racial_group",  
+    values_to = "percentage"
+  ) 
+  
+knitr::kable(
+  racialrate_county_long,
+  caption = "Percentage of each racial group for each county"
+)
+
+# Identify the county with the highest percentage of Hispanic or Latino population and display its name
+racialcounty_highhis<-racialrate_county_long %>% 
+  filter(racial_group=="per_His_county") %>% 
+  group_by(countyID) %>% 
+  summarize(percentage_of_Hispanic_or_Latino = max(percentage, na.rm = TRUE)) %>% 
+  arrange(desc(percentage_of_Hispanic_or_Latino)) %>% 
+  slice_head(n = 1) %>% 
+  mutate(CountyName = "Lehigh County; Pennsylvania")
+
+knitr::kable(
+  racialcounty_highhis,
+  caption = "County with the highest percentage of Hispanic or Latino population in PA"
+)
+
+# Use group_by() and summarize () to calculate the average percentage of each racial group across all counties in your state.
+    
+racialstate <- racialrate_county %>%
+  summarize(
+    white_ave = mean(per_white_county, na.rm = TRUE),
+    black_ave = mean(per_black_county, na.rm = TRUE),
+    His_ave = mean(per_His_county, na.rm = TRUE)
+  )
+
+knitr::kable(
+  racialstate,
+  caption = "Percentage of each racial group across all counties in PA"
+)
+
+
+# Finally, perform an analysis on the MOEs for the race\ethnicity variables at the tract level. Calculate and flag high MOE tracts and write a small commentary discussing the implications of your findings. As the state's data scientist, provide guidance on when and where other planners might need to pay attention to MOEs or whether it is fine to just drop that field from their analyses. Who might be impacted and in which ways? (1 paragraph max). Support your discussion with your data.
+
+tract_moe_analysis <- racialgroup %>%
+  mutate(
+    white_moe_per = (White_aloneM / White_aloneE) * 100,
+    black_moe_per = (Black_or_African_American_aloneM / Black_or_African_American_aloneE) * 100,
+    hispanic_moe_per = (Hispanic_or_LatinoM / Hispanic_or_LatinoE) * 100
+  ) %>%
+  mutate(
+    High_MOE_Flag_White = case_when(
+      white_moe_per > 10 ~ "Yes",
+      TRUE ~ "No"
+    ),
+    High_MOE_Flag_Black = case_when(
+      black_moe_per > 10 ~ "Yes",
+      TRUE ~ "No"
+    ),
+    High_MOE_Flag_Hispanic = case_when(
+      hispanic_moe_per > 10 ~ "Yes",
+      TRUE ~ "No"
+    )
+  )
+
+
+tract_moe_summary <- tract_moe_analysis %>%
+  summarise(
+    High_MOE_White = sum(High_MOE_Flag_White == "Yes", na.rm = TRUE),
+    High_MOE_Black = sum(High_MOE_Flag_Black == "Yes", na.rm = TRUE),
+    High_MOE_Hispanic = sum(High_MOE_Flag_Hispanic == "Yes", na.rm = TRUE),
+    Total_Tracts = n()
+  ) %>%
+  mutate(
+    White_High_MOE_Percentage = (High_MOE_White / Total_Tracts) * 100,
+    Black_High_MOE_Percentage = (High_MOE_Black / Total_Tracts) * 100,
+    Hispanic_High_MOE_Percentage = (High_MOE_Hispanic / Total_Tracts) * 100
+  )
+
+knitr::kable(
+ tract_moe_summary,
+  caption = "Analysis on the MOEs for the race variables at the tract level"
+)
+
+```
+A significant proportion of racial data in PA Census Tracts exhibits high Margin of Error (MOE), with Black (99.9%) and Hispanic (100%) populations having high MOE in nearly all tracts, while White data also shows a high MOE of 72.8%. This indicates that racial data is highly uncertain in most tracts, particularly for Black and Hispanic groups, whose estimates may be less stable. Planners should be especially cautious when using these data, particularly in small communities or low-population-density areas, as ACS data is based on sampling, and smaller sample sizes typically result in higher MOEs. If the study aims for small-scale analysis (e.g., tract-level), MOE should be considered rather than simply disregarded. For statewide or county-level analysis, aggregating multiple tracts can help mitigate the impact of MOE. Particularly in fair housing assessments, healthcare resource allocation, or minority policy decisions, overly high MOE may lead to misleading conclusions. Therefore, it is recommended to use these data with caution and, if possible, validate findings with additional data sources.
+
+
+
+
+

@@ -1,0 +1,40 @@
+"0","week_predictions %>% "
+"0","    mutate(interval60 = map(data, pull, interval60),"
+"0","           from_station_id = map(data, pull, start_station), "
+"0","           from_latitude = map(data, pull, from_latitude), "
+"0","           from_longitude = map(data, pull, from_longitude),"
+"0","           dotw = map(data, pull, dotw)) %>%"
+"0","    select(interval60, from_station_id, from_longitude, "
+"0","           from_latitude, Observed, Prediction, Regression,"
+"0","           dotw) %>%"
+"0","    unnest() %>%"
+"0","  filter(Regression == ""DTime_Space_FE_timeLags"")%>%"
+"0","  mutate(weekend = ifelse(dotw %in% c(""周日"", ""周六""), ""Weekend"", ""Weekday""),"
+"0","         time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ ""Overnight"","
+"0","                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ ""AM Rush"","
+"0","                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ ""Mid-Day"","
+"0","                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ ""PM Rush""))%>%"
+"0","  ggplot()+"
+"0","  geom_point(aes(x= Observed, y = Prediction))+"
+"0","    geom_smooth(aes(x= Observed, y= Prediction), method = ""lm"", se = FALSE, color = ""red"")+"
+"0","    geom_abline(slope = 1, intercept = 0)+"
+"0","  facet_grid(time_of_day~weekend)+"
+"0","  labs(title=""Observed vs Predicted"","
+"0","       x=""Observed trips"", "
+"0","       y=""Predicted trips"")+"
+"0","  plotTheme"
+"2","警告:"
+"2"," [38;5;255m`cols` is now required when using `unnest()`.
+[36mℹ[38;5;255m Please use `cols = c(interval60, from_station_id,
+  from_longitude, from_latitude, Observed, Prediction, dotw)`.[39m
+"
+"1","[38;5;255m`geom_smooth()` using formula = 'y ~ x'[39m
+"
+"2","警告:"
+"2"," [38;5;255mRemoved 24 rows containing non-finite outside the scale range
+(`stat_smooth()`).[39m
+"
+"2","警告:"
+"2"," [38;5;255mRemoved 24 rows containing missing values or values outside the
+scale range (`geom_point()`).[39m
+"

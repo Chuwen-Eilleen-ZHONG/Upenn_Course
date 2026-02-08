@@ -1,0 +1,4 @@
+"0","# Extract the coordinates of the test dataset"
+"0","coords.test <- st_coordinates(boston.test) "
+"2","错误: 找不到对象'boston.test'
+"

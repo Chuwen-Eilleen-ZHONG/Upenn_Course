@@ -1,0 +1,3 @@
+"0","ride.Test.weekNest <- "
+"0","  ride.Test %>%"
+"0","  nest(data = -week)"

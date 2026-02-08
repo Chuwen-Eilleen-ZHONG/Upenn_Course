@@ -1,0 +1,3 @@
+"0","data(""Boston"")"
+"0","boston_data <- as_tibble(Boston)"
+"0","head(boston_data)"

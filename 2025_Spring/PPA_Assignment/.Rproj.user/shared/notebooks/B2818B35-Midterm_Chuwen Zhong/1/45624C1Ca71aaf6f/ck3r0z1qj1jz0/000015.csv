@@ -1,0 +1,6 @@
+"0","charsale$walk_buffer5min <- st_buffer(charsale$geometry, dist = 4100)
+charsale$crime_count <- st_intersects(charsale$walk_buffer5min, incidents$geometry, sparse = FALSE) %>%
+  rowSums()
+"
+"2","错误: 无法分配大小为2.8 Mb的向量
+"

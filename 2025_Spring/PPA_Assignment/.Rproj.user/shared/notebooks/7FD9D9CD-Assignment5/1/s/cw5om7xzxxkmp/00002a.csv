@@ -1,0 +1,28 @@
+"0","week_predictions %>% "
+"0","    mutate(interval60 = map(data, pull, interval60),"
+"0","           from_station_id = map(data, pull, start_station), "
+"0","           from_latitude = map(data, pull, from_latitude), "
+"0","           from_longitude = map(data, pull, from_longitude)) %>%"
+"0","    select(interval60, from_station_id, from_longitude, from_latitude, Observed, Prediction, Regression) %>%"
+"0","    unnest() %>%"
+"0","  filter(Regression == ""DTime_Space_FE_timeLags"") %>%"
+"0","  group_by(from_station_id, from_longitude, from_latitude) %>%"
+"0","  summarize(MAE = mean(abs(Observed-Prediction), na.rm = TRUE))%>%"
+"0","ggplot(.)+"
+"0","  geom_sf(data = phillycensus, color = ""grey"", fill = ""transparent"")+"
+"0","  geom_point(aes(x = from_longitude, y = from_latitude, color = MAE), "
+"0","             fill = ""transparent"", alpha = 0.4)+"
+"0","  scale_colour_viridis(direction = -1,"
+"0","  discrete = FALSE, option = ""D"")+"
+"0","  ylim(min(dat_census$from_latitude), max(dat_census$from_latitude))+"
+"0","  xlim(min(dat_census$from_longitude), max(dat_census$from_longitude))+"
+"0","  labs(title=""Mean Abs Error, Test Set, Model 4"")+"
+"0","  mapTheme"
+"2","警告:"
+"2"," [38;5;255m`cols` is now required when using `unnest()`.
+[36mℹ[38;5;255m Please use `cols = c(interval60, from_station_id, from_longitude, from_latitude,
+  Observed, Prediction)`.[39m
+"
+"1","[38;5;255m`summarise()` has grouped output by 'from_station_id', 'from_longitude'. You can
+override using the `.groups` argument.[39m
+"

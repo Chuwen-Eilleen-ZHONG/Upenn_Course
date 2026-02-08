@@ -1,0 +1,2 @@
+"0","model_pred <- function(dat, fit){"
+"0","   pred <- predict(fit, newdata = dat)}  "

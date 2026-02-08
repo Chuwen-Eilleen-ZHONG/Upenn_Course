@@ -1,0 +1,690 @@
+---
+title: "Assignment 5: Space-Time Prediction of Bike Share Demand"
+author: "Chuwen Zhong"
+date: "April 12 2025 "
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: "hide"
+    code_download: true
+---
+
+### 1. Introduction to Bike Share and Rebalancing Plan 
+
+***Clear introduction to bike-share systems: Brief explanation of what bike-share systems are and their role in urban transportation.***  
+
+Bike-share systems are public bicycle rental services that allow individuals to borrow bikes for short trips around a city. These systems are typically accessible through mobile apps or kiosks, enabling users to pick up a bike at one location and return it to another designated station. Designed to complement public transit and reduce traffic congestion, bike-share programs provide a convenient, eco-friendly alternative for urban travel. By promoting active transportation, these systems help cities reduce carbon emissions, ease the demand on road infrastructure, and improve overall mobility for residents and visitors alike.
+
+***Explanation of the rebalancing problem: Describe why rebalancing is important and the operational challenges faced by bike-share systems.***  
+
+Rebalancing is a critical operational task in bike-share systems that involves redistributing bikes across docking stations to ensure availability and meet user demand. Without rebalancing, some stations may become empty—leaving users without bikes—while others become full, preventing bike returns. This imbalance reduces service reliability and user satisfaction.
+
+The rebalancing problem presents several operational challenges. These include predicting demand patterns, planning efficient redistribution routes, and managing limited resources such as time, staff, and transportation vehicles. Demand can vary by time of day, day of the week, weather, and location, making it difficult to maintain balance. Solving the rebalancing problem efficiently is essential for maintaining system usability and ensuring that bike-share programs fulfill their role as a dependable mode of urban transportation.
+
+***Proposed rebalancing strategy: Describe how rebalancing will occur (e.g., trucks, incentives). Discuss how far ahead predictions will be made. Include how this informs feature choices (e.g., time, weather, station capacity).***
+
+This study proposes a hybrid rebalancing strategy that combines vehicle-based redistribution and user incentives to address spatial and temporal imbalances in bike availability in Philadelphia. Rebalancing trucks will be dispatched based on short-term demand forecasts, while users may receive incentives—such as discounts—for returning bikes to low-supply stations.
+
+A time-spatial regression model is used to predict station-level demand 1 to 3 hours ahead. The model incorporates temporal features (e.g., time of day, day of week, holidays, and lagged trip counts), weather conditions (temperature, precipitation, wind), and spatial variables such as station location and neighborhood-level demographics (e.g., population, income, public transit use).
+
+By integrating these predictors, the strategy enables proactive and data-driven rebalancing operations. The use of interpretable statistical modeling allows for operational transparency and practical application in real-time dispatch and incentive design.
+
+### 2. Data Preprocessing and Feature Engineering
+
+### 2.1 Set up
+```{r package,include=FALSE}
+library(tidyverse)
+library(sf)
+library(devtools)
+library(tigris)
+library(lubridate)
+library(tigris)
+library(tidycensus)
+library(viridis)
+library(riem)
+library(gridExtra)
+library(knitr)
+library(kableExtra)
+library(RSocrata)
+```
+
+```{r set theme}
+plotTheme <- theme(
+  plot.title =element_text(size=12),
+  plot.subtitle = element_text(size=8),
+  plot.caption = element_text(size = 6),
+  axis.text.x = element_text(size = 10, angle = 45, hjust = 1),
+  axis.text.y = element_text(size = 10),
+  axis.title.y = element_text(size = 10),
+  panel.background=element_blank(),
+  plot.background=element_blank(),
+  panel.grid.major=element_line(colour="#D0D0D0",size=.2),
+  axis.ticks=element_blank())
+
+mapTheme <- theme(plot.title =element_text(size=12),
+                  plot.subtitle = element_text(size=8),
+                  plot.caption = element_text(size = 6),
+                  axis.line=element_blank(),
+                  axis.text.x=element_blank(),
+                  axis.text.y=element_blank(),
+                  axis.ticks=element_blank(),
+                  axis.title.x=element_blank(),
+                  axis.title.y=element_blank(),
+                  panel.background=element_blank(),
+                  panel.border=element_blank(),
+                  panel.grid.major=element_line(colour = 'transparent'),
+                  panel.grid.minor=element_blank(),
+                  legend.direction = "vertical", 
+                  legend.position = "right",
+                  plot.margin = margin(1, 1, 1, 1, 'cm'),
+                  legend.key.height = unit(1, "cm"), legend.key.width = unit(0.2, "cm"))
+
+palette5 <- c("#eff3ff","#bdd7e7","#6baed6","#3182bd","#08519c")
+palette4 <- c("#D2FBD4","#92BCAB","#527D82","#123F5A")
+palette2 <- c("#6baed6","#08519c")
+```
+
+### 2.2 Import Data
+
+***Describe how data was cleaned (missing values, outliers).***
+
+I imported the Indego bike ridership data for the fourth quarter of 2024, which covers Philadelphia's bike-sharing system. In addition, I incorporated Philadelphia census data, including population and commuting information, to examine model errors as a function of socio-economic variables after modeling. I also retrieved weather data for Philadelphia from October to December using the riem_measures() function, which queries the Iowa Environmental Mesonet (IEM) database.
+
+***Feature engineering: Create time-based features (hour, day of the week, month, holiday indicators).*** 
+
+To support spatial-temporal modeling, the trip start_time was standardized into fixed time intervals. Specifically:  
+Hourly (interval60) and 15-minute (interval15) intervals were created using floor_date() to align trips into consistent time slots.  
+These intervals serve as the temporal backbone for aggregating trip data and merging with time-aligned external sources (e.g., weather).  
+Additional features such as week number and day of the week were extracted to capture weekly and daily ridership patterns.  
+This temporal structuring is essential for constructing a space-time grid and modeling usage dynamics over time and across locations.
+
+```{r Import Indego data, message=FALSE, warning=FALSE}
+# Import Indego data (2024 OCT-DEC)
+station_status<-st_read("https://bts-status.bicycletransit.workers.dev/phl")
+biketrip<-read_csv("../Assignment 5/Data/indego-trips-2024-q4/indego-trips-2024-q4.csv")
+
+dat <- biketrip %>% 
+  mutate(
+    interval60 = floor_date(mdy_hm(start_time), unit = "hour"),
+    interval15 = floor_date(mdy_hm(start_time), unit = "15 mins"),
+    week = week(interval60),
+    dotw = wday(interval60, label = TRUE)
+  )
+
+```
+
+```{r Import Census data, warning=FALSE}
+# Import Census data
+phillycensus <- 
+  get_acs(geography = "tract", 
+          variables = c("B01003_001", "B19013_001", 
+                        "B02001_002", "B08013_001",
+                        "B08012_001", "B08301_001", 
+                        "B08301_010", "B01002_001"), 
+          year = 2020, 
+          state = "PA", 
+          geometry = TRUE, 
+          county = "Philadelphia",
+          output = "wide") %>%
+  rename(Total_Pop =  B01003_001E,
+         Med_Inc = B19013_001E,
+         Med_Age = B01002_001E,
+         White_Pop = B02001_002E,
+         Travel_Time = B08013_001E,
+         Num_Commuters = B08012_001E,
+         Means_of_Transport = B08301_001E,
+         Total_Public_Trans = B08301_010E) %>%
+  select(Total_Pop, Med_Inc, White_Pop, Travel_Time,
+         Means_of_Transport, Total_Public_Trans,
+         Med_Age,
+         GEOID, geometry) %>%
+  mutate(Percent_White = White_Pop / Total_Pop,
+         Mean_Commute_Time = Travel_Time / Total_Public_Trans,
+         Percent_Taking_Public_Trans = Total_Public_Trans / Means_of_Transport)
+
+Tracts <- phillycensus %>%
+  distinct(GEOID, .keep_all = TRUE) %>%
+  select(GEOID, geometry) %>% 
+  st_sf
+```
+
+```{r intersect dat and census}
+# intersect dat and census
+dat_census <- dat %>%
+  filter(!is.na(start_lon) & !is.na(start_lat) & !is.na(end_lon) & !is.na(end_lat)) %>%
+  st_as_sf(coords = c("start_lon", "start_lat"), crs = 4326) %>%        
+  st_transform(crs = 4326) %>%
+  st_join(st_transform(Tracts, crs = 4326), join = st_intersects, left = TRUE) %>%
+  rename(Origin.Tract = GEOID) %>%
+  mutate(from_longitude = unlist(map(geometry, 1)),
+         from_latitude = unlist(map(geometry, 2))) %>%
+  as.data.frame() %>%
+  select(-geometry) %>%
+  st_as_sf(coords = c("end_lon", "end_lat"), crs = 4326) %>%             
+  st_transform(crs = 4326) %>%
+  st_join(st_transform(Tracts, crs = 4326), join = st_intersects, left = TRUE) %>%
+  rename(Destination.Tract = GEOID) %>%
+  mutate(to_longitude = unlist(map(geometry, 1)),
+         to_latitude = unlist(map(geometry, 2))) %>%
+  as.data.frame() %>%
+  select(-geometry)
+
+```
+
+***Engineer weather and station-level features (e.g., temperature, wind speed, station capacity).***  
+
+```{r import Weather Data}
+weather.Panel <- 
+  riem_measures(
+    station = "PHL", 
+    date_start = "2024-10-01", 
+    date_end = "2024-12-31"
+  ) %>%
+  dplyr::select(valid, tmpf, p01i, sknt) %>%
+  replace(is.na(.), 0) %>%
+  mutate(interval60 = ymd_h(substr(valid, 1, 13))) %>%
+  mutate(
+    week = week(interval60),
+    dotw = wday(interval60, label = TRUE)
+  ) %>%
+  group_by(interval60) %>%
+  summarize(
+    Temperature = max(tmpf),
+    Precipitation = sum(p01i),
+    Wind_Speed = max(sknt)
+  ) %>%
+  mutate(Temperature = ifelse(Temperature == 0, 42, Temperature)) 
+
+grid.arrange(
+  ggplot(weather.Panel, aes(interval60,Precipitation)) + geom_line() + 
+  labs(title="Percipitation", x="Hour", y="Perecipitation") + plotTheme,
+  ggplot(weather.Panel, aes(interval60,Wind_Speed)) + geom_line() + 
+    labs(title="Wind Speed", x="Hour", y="Wind Speed") + plotTheme,
+  ggplot(weather.Panel, aes(interval60,Temperature)) + geom_line() + 
+    labs(title="Temperature", x="Hour", y="Temperature") + plotTheme,
+  top="Weather Data - Philadelphia (PHL) - OCT to DEC, 2024")
+```
+
+### 2.3 Describe and Explore the Data  
+
+***Exploratory data analysis: Create plots to visualize space/time dependencies, such as demand patterns, weather effects, etc.***
+
+```{r PLOT Bike share trips per hr from OCT to DEC}
+# Bike share trips per hr from OCT to DEC
+ggplot(dat_census %>%
+         group_by(interval60) %>%
+         tally())+
+  geom_line(aes(x = interval60, y = n))+
+  labs(title="Bike share trips per hr. Philly, OCT to DEC, 2024",
+       x="Date", 
+       y="Number of trips")+
+  plotTheme
+```
+
+The plot shows a clear weekly cycle and a steady decline in ridership over time, likely influenced by seasonal weather changes.  
+
+```{r PLOT Mean Number of Hourly Trips Per Station}
+# Mean Number of Hourly Trips Per Station
+dat_census %>%
+        mutate(time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ "Overnight",
+                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ "AM Rush",
+                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ "Mid-Day",
+                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ "PM Rush"))%>%
+         group_by(interval60, start_station, time_of_day) %>%
+         tally()%>%
+  group_by(start_station, time_of_day)%>%
+  summarize(mean_trips = mean(n))%>%
+  ggplot()+
+  geom_histogram(aes(mean_trips), binwidth = 1)+
+  labs(title="Mean Number of Hourly Trips Per Station. Philly, OCT to DEC, 2024",
+       x="Number of trips", 
+       y="Frequency")+
+  facet_wrap(~time_of_day)+
+  plotTheme
+
+# Bike share trips per hr by station
+ggplot(dat_census %>%
+         group_by(interval60, start_station) %>%
+         tally())+
+  geom_histogram(aes(n), binwidth = 5)+
+  labs(title="Bike share trips per hr by station. Philly, OCT to DEC, 2024",
+       x="Trip Counts", 
+       y="Number of Stations")+
+  plotTheme
+
+# Bike share trips in Philly
+ggplot(dat_census %>% 
+         mutate(start_time = mdy_hm(start_time),
+                hour = hour(start_time))) +
+  geom_freqpoly(aes(hour, color = dotw), binwidth = 1) +
+  labs(
+    title = "Bike share trips in Philly, by day of the week, OCT to DEC, 2024",
+    x = "Hour", 
+    y = "Trip Counts"
+  ) +
+  plotTheme
+
+# Bike share trips in Philly
+ggplot(dat_census %>% 
+         mutate(
+           start_time = mdy_hm(start_time),  
+           hour = hour(start_time),
+           dotw = wday(start_time, label = TRUE), 
+           weekend = ifelse(dotw %in% c("周六", "周日"), "Weekend", "Weekday")
+         )) +
+  geom_freqpoly(aes(hour, color = weekend), binwidth = 1) +
+  labs(
+    title = "Bike share trips in Philly - weekend vs weekday, OCT to DEC, 2024",
+    x = "Hour", 
+    y = "Trip Counts"
+  ) +
+  plotTheme
+
+#Bike share trips per hour by station
+ggplot()+
+  geom_sf(data = Tracts %>%
+          st_transform(crs=4326))+
+  geom_point(data = dat_census %>% 
+            mutate(
+               start_time = mdy_hm(start_time), 
+              hour = hour(start_time),
+                weekend = ifelse(dotw %in% c("周日", "周六"), "Weekend", "Weekday"),
+                time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ "Overnight",
+                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ "AM Rush",
+                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ "Mid-Day",
+                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ "PM Rush"))%>%
+              group_by(start_station, from_latitude, from_longitude, weekend, time_of_day) %>%
+              tally(),
+            aes(x=from_longitude, y = from_latitude, color = n), 
+            fill = "transparent", alpha = 0.4, size = 0.3)+
+  scale_colour_viridis(direction = -1,
+  discrete = FALSE, option = "D")+
+  ylim(min(dat_census$from_latitude), max(dat_census$from_latitude))+
+  xlim(min(dat_census$from_longitude), max(dat_census$from_longitude))+
+  facet_grid(weekend ~ time_of_day)+
+  labs(title="Bike share trips per hr by station. Philly, OCT to DEC, 2024")+
+  mapTheme
+
+```
+Mean Number of Hourly Trips per Station by Time of Day  
+This set of histograms shows the distribution of average hourly trips per station across four time periods: AM Rush, Mid-Day, PM Rush, and Overnight. Most stations have low average trip counts, especially overnight, while a few stations exhibit higher usage during peak hours.
+
+Total Hourly Trips per Station Distribution  
+This histogram illustrates the overall distribution of hourly bike share trips per station. The majority of station-hour combinations have very low trip counts, indicating a heavy right skew with a few stations being much busier.  
+
+Trips by Hour and Day of the Week  
+Line plots display hourly trip volumes by day of the week. Clear bimodal peaks around 8 AM and 5 PM are observed on weekdays, reflecting commuting patterns. Weekend usage is more evenly distributed across the day.
+
+Weekend vs. Weekday Usage Patterns  
+This plot compares trip volume by hour between weekdays and weekends in OCT to DEC 2024. Weekday patterns show distinct AM and PM commute peaks, while weekend usage is flatter and concentrated in the afternoon.
+
+Spatial Distribution of Trips by Hour and Day Type  
+Maps show spatial patterns of hourly bike share usage across Philadelphia by time of day and weekday/weekend. High trip intensity clusters are concentrated in the city center during AM and PM rush hours, particularly on weekdays.
+
+### 3. Model Training and Validation
+
+### 3.1 Create Space-Time Panel
+
+```{r space-time panel}
+length(unique(dat_census$interval60)) * length(unique(dat_census$start_station))
+
+study.panel <- 
+  expand.grid(interval60=unique(dat_census$interval60), 
+              start_station = unique(dat_census$start_station)) %>%
+  left_join(., dat_census %>%
+              select(start_station, Origin.Tract, from_longitude, from_latitude )%>%
+              distinct() %>%
+              group_by(start_station) %>%
+              slice(1))
+
+nrow(study.panel)     
+
+```
+```{r create full panel}
+ride.panel <- 
+  dat_census %>%
+  mutate(Trip_Counter = 1) %>%
+  right_join(study.panel) %>% 
+  group_by(interval60, start_station, Origin.Tract, from_longitude, from_latitude) %>%
+  summarize(Trip_Count = sum(Trip_Counter, na.rm=T)) %>%
+  left_join(weather.Panel) %>%
+  ungroup() %>%
+  filter(is.na(start_station) == FALSE) %>%
+  mutate(week = week(interval60),
+         dotw = wday(interval60, label = TRUE)) %>%
+  filter(is.na(Origin.Tract) == FALSE)
+
+ride.panel <- 
+  left_join(ride.panel, phillycensus %>%
+              as.data.frame() %>%
+              select(-geometry), by = c("Origin.Tract" = "GEOID"))
+
+```
+
+```{r create time lags}
+ride.panel <- 
+  ride.panel %>% 
+  arrange(start_station, interval60) %>% 
+  mutate(lagHour = dplyr::lag(Trip_Count,1),
+         lag2Hours = dplyr::lag(Trip_Count,2),
+         lag3Hours = dplyr::lag(Trip_Count,3),
+         lag4Hours = dplyr::lag(Trip_Count,4),
+         lag12Hours = dplyr::lag(Trip_Count,12),
+         lag1day = dplyr::lag(Trip_Count,24),
+         holiday = ifelse(yday(interval60) == 333,1,0)) %>%  # Thanksgiving Day
+   mutate(day = yday(interval60)) %>%
+   mutate(holidayLag = case_when(dplyr::lag(holiday, 1) == 1 ~ "PlusOneDay",
+                                 dplyr::lag(holiday, 2) == 1 ~ "PlustTwoDays",
+                                 dplyr::lag(holiday, 3) == 1 ~ "PlustThreeDays",
+                                 dplyr::lead(holiday, 1) == 1 ~ "MinusOneDay",
+                                 dplyr::lead(holiday, 2) == 1 ~ "MinusTwoDays",
+                                 dplyr::lead(holiday, 3) == 1 ~ "MinusThreeDays"),
+         holidayLag = ifelse(is.na(holidayLag) == TRUE, 0, holidayLag))
+
+```
+
+```{r Correlation between lag and trip counts}
+as.data.frame(ride.panel) %>%
+    group_by(interval60) %>% 
+    summarise_at(vars(starts_with("lag"), "Trip_Count"), mean, na.rm = TRUE) %>%
+    gather(Variable, Value, -interval60, -Trip_Count) %>%
+    mutate(Variable = factor(Variable, levels=c("lagHour","lag2Hours","lag3Hours","lag4Hours",
+                                                "lag12Hours","lag1day")))%>%
+    group_by(Variable) %>%  
+    summarize(correlation = round(cor(Value, Trip_Count),2))
+```
+
+### 3.2 Run Models
+
+***Data splitting: Split the data into training and test sets, ensuring a time-based split.***
+```{r data splitting}
+ride.Train <- filter(ride.panel, week >= 43)
+ride.Test <- filter(ride.panel, week < 43)
+```
+
+
+***Model training: Use the purrr package to train multiple models. Experiment with different feature sets, including time-based, lagged demand, and weather features.	***
+```{r}
+reg1 <-
+  lm(Trip_Count ~  factor(hour(interval60)) + factor(dotw) + Temperature,  data=ride.Train)
+ 
+reg2 <-
+  lm(Trip_Count ~ factor(start_station) +  factor(dotw)+ Temperature,  data=ride.Train)
+ 
+reg3 <-
+  lm(Trip_Count ~  factor(start_station) + factor(hour(interval60)) + factor(dotw) + Temperature + Precipitation,
+     data=ride.Train)
+ 
+reg4 <-
+  lm(Trip_Count ~  factor(start_station) +  factor(hour(interval60)) +  factor(dotw) + Temperature + Precipitation +
+                   lagHour + lag2Hours +lag3Hours + lag12Hours + lag1day,
+     data=ride.Train)
+ 
+reg5 <-
+  lm(Trip_Count ~  factor(start_station) + factor(hour(interval60)) +  factor(dotw) + Temperature + Precipitation +
+                   lagHour + lag2Hours +lag3Hours +lag12Hours + lag1day + holidayLag + holiday,
+     data=ride.Train)
+
+```
+
+### 3.3 Predict Test Data
+
+```{r group week}
+ride.Test.weekNest <- 
+  ride.Test %>%
+  nest(data = -week)
+```
+
+```{r function}
+model_pred <- function(dat, fit){
+   pred <- predict(fit, newdata = dat)}  
+```
+
+```{r caculate MAE}
+week_predictions <- 
+  ride.Test.weekNest %>% 
+    mutate(ATime_FE = map(.x = data, fit = reg1, .f = model_pred),
+           BSpace_FE = map(.x = data, fit = reg2, .f = model_pred),
+           CTime_Space_FE = map(.x = data, fit = reg3, .f = model_pred),
+           DTime_Space_FE_timeLags = map(.x = data, fit = reg4, .f = model_pred),
+           ETime_Space_FE_timeLags_holidayLags = map(.x = data, fit = reg5, .f = model_pred)) %>% 
+    gather(Regression, Prediction, -data, -week) %>%
+    mutate(Observed = map(data, pull, Trip_Count),
+           # Extract the Trip_Count column from each nested data frame in `data`, 
+           # and store as a list-column `Observed` (each element is a vector).
+           Absolute_Error = map2(Observed, Prediction,  ~ abs(.x - .y)),
+           MAE = map_dbl(Absolute_Error, mean, na.rm = TRUE),
+           sd_AE = map_dbl(Absolute_Error, sd, na.rm = TRUE))
+
+week_predictions
+```
+
+
+### 4. Model Evaluation and Rebalancing Plan
+
+### 4.1 Examine Error Metrics for Accuracy
+
+```{r compare MAE}
+week_predictions %>%
+  dplyr::select(week, Regression, MAE) %>%
+  gather(Variable, MAE, -Regression, -week) %>%
+  ggplot(aes(week, MAE)) + 
+    geom_bar(aes(fill = Regression), position = "dodge", stat="identity") +
+    scale_fill_manual(values = palette5) +
+    labs(title = "Mean Absolute Errors by model specification and week") +
+  plotTheme
+```
+
+***Model evaluation: Present evaluation metrics (MAE, RMSE). Discuss where the model predicts well and where it doesn't (e.g., specific stations, times of the day).***
+
+We evaluated model performance using Mean Absolute Error (MAE) across three weeks (Week 40–42) and five different regression specifications:  A: Time fixed effects only  
+ B: Space fixed effects only  
+ C: Combined time and space fixed effects  
+ D: C + temporal lags  
+ E: D + holiday lags
+
+The baseline time-only model (ATime_FE) showed the highest MAEs across all weeks (MAE ≈ 0.76–0.84). Adding space fixed effects (B) slightly improved performance. Combining both time and space fixed effects (C) brought further improvements, lowering MAE to 0.687 by Week 42. Incorporating time lags (D) significantly reduced MAE to 0.622 by Week 42.Including holiday lags (E) gave similar performance as model D (also MAE = 0.622), suggesting most gains came from temporal dependencies rather than holiday effects alone.
+
+The standard deviation of absolute error decreased alongside MAE. The most complex model (E) not only had the lowest error, but also the most consistent predictions (e.g., sd_AE = 0.799 in Week 42, vs. 1.08 for model A in Week 41).
+
+These results suggest that:  
+Time and space effects are both crucial in capturing usage patterns.  
+Temporal dependencies (lags) significantly enhance model accuracy.  
+Holiday-related features provide marginal gains, possibly due to limited holiday variation within the evaluation period.  
+The best-performing models (D and E) consistently outperform simpler specifications across all weeks.
+
+```{r time series}
+week_predictions %>% 
+    mutate(interval60 = map(data, pull, interval60),
+           from_station_id = map(data, pull, start_station)) %>%
+    dplyr::select(interval60, from_station_id, Observed, Prediction, Regression) %>%
+    unnest() %>%
+    gather(Variable, Value, -Regression, -interval60, -from_station_id) %>%
+    group_by(Regression, Variable, interval60) %>%
+    summarize(Value = sum(Value)) %>%
+    ggplot(aes(interval60, Value, colour=Variable)) + 
+      geom_line(size = 1.1) + 
+      facet_wrap(~Regression, ncol=1) +
+      labs(title = "Predicted/Observed bike share time series", subtitle = "Philly: A test set of 3 weeks",  x = "Hour", y= "Station Trips") +
+      plotTheme
+
+```
+
+```{r MAR Test Set Model 4}
+week_predictions %>% 
+    mutate(interval60 = map(data, pull, interval60),
+           from_station_id = map(data, pull, start_station), 
+           from_latitude = map(data, pull, from_latitude), 
+           from_longitude = map(data, pull, from_longitude)) %>%
+    select(interval60, from_station_id, from_longitude, from_latitude, Observed, Prediction, Regression) %>%
+    unnest() %>%
+  filter(Regression == "DTime_Space_FE_timeLags") %>%
+  group_by(from_station_id, from_longitude, from_latitude) %>%
+  summarize(MAE = mean(abs(Observed-Prediction), na.rm = TRUE))%>%
+ggplot(.)+
+  geom_sf(data = phillycensus, color = "grey", fill = "transparent")+
+  geom_point(aes(x = from_longitude, y = from_latitude, color = MAE), 
+             fill = "transparent", alpha = 0.4)+
+  scale_colour_viridis(direction = -1,
+  discrete = FALSE, option = "D")+
+  ylim(min(dat_census$from_latitude), max(dat_census$from_latitude))+
+  xlim(min(dat_census$from_longitude), max(dat_census$from_longitude))+
+  labs(title="Mean Abs Error, Test Set, Model 4")+
+  mapTheme
+```
+
+### 4.2 Space-Time Error Evaluation
+
+***Model validation: Use cross-validation or time-based validation. Evaluate models on test data using MAE or RMSE. Compare performance across models.***  
+
+```{r}
+week_predictions %>% 
+    mutate(interval60 = map(data, pull, interval60),
+           from_station_id = map(data, pull, start_station), 
+           from_latitude = map(data, pull, from_latitude), 
+           from_longitude = map(data, pull, from_longitude),
+           dotw = map(data, pull, dotw)) %>%
+    select(interval60, from_station_id, from_longitude, 
+           from_latitude, Observed, Prediction, Regression,
+           dotw) %>%
+    unnest() %>%
+  filter(Regression == "DTime_Space_FE_timeLags")%>%
+  mutate(weekend = ifelse(dotw %in% c("周日", "周六"), "Weekend", "Weekday"),
+         time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ "Overnight",
+                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ "AM Rush",
+                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ "Mid-Day",
+                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ "PM Rush"))%>%
+  ggplot()+
+  geom_point(aes(x= Observed, y = Prediction))+
+    geom_smooth(aes(x= Observed, y= Prediction), method = "lm", se = FALSE, color = "red")+
+    geom_abline(slope = 1, intercept = 0)+
+  facet_grid(time_of_day~weekend)+
+  labs(title="Observed vs Predicted",
+       x="Observed trips", 
+       y="Predicted trips")+
+  plotTheme
+```
+
+The model tends to underestimate trip volumes when the actual demand is high. As shown in the figure, this is particularly noticeable during weekday evening peak hours, where the predicted values fail to keep up as actual trips increase. This suggests that the model is less accurate in capturing high-demand scenarios.
+
+In contrast, when trip volumes are low to moderate (e.g., 0 to 5 trips per hour), the model's predictions are much closer to the actual values. This also aligns with the typical usage range for most stations, indicating that the model performs reasonably well under normal conditions.
+
+In addition, time of day and whether it's a weekday or weekend also affect prediction accuracy. Overall, predictions are more accurate during morning and mid-day periods, and the model performs more stably on weekends, suggesting it is better at capturing regular, leisure-oriented usage patterns.
+
+```{r}
+week_predictions %>% 
+    mutate(interval60 = map(data, pull, interval60),
+           from_station_id = map(data, pull, start_station), 
+           from_latitude = map(data, pull, from_latitude), 
+           from_longitude = map(data, pull, from_longitude),
+           dotw = map(data, pull, dotw) ) %>%
+    select(interval60, from_station_id, from_longitude, 
+           from_latitude, Observed, Prediction, Regression,
+           dotw) %>%
+    unnest() %>%
+  filter(Regression == "DTime_Space_FE_timeLags")%>%
+  mutate(weekend = ifelse(dotw %in% c("周日", "周六"), "Weekend", "Weekday"),
+         time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ "Overnight",
+                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ "AM Rush",
+                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ "Mid-Day",
+                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ "PM Rush")) %>%
+  group_by(from_station_id, weekend, time_of_day, from_longitude, from_latitude) %>%
+  summarize(MAE = mean(abs(Observed-Prediction), na.rm = TRUE))%>%
+  ggplot(.)+
+  geom_sf(data = phillycensus, color = "grey", fill = "transparent")+
+  geom_point(aes(x = from_longitude, y = from_latitude, color = MAE), 
+             fill = "transparent", size = 0.5, alpha = 0.4)+
+  scale_colour_viridis(direction = -1,
+  discrete = FALSE, option = "D")+
+  ylim(min(dat_census$from_latitude), max(dat_census$from_latitude))+
+  xlim(min(dat_census$from_longitude), max(dat_census$from_longitude))+
+  facet_grid(weekend~time_of_day)+
+  labs(title="Mean Absolute Errors, Test Set")+
+  mapTheme
+```
+
+This figure presents the spatial distribution of prediction errors on the test set, segmented by time of day (AM Rush, Mid-Day, Overnight, and PM Rush) and weekday versus weekend. The color represents the Mean Absolute Error (MAE) at each bike station. Overall, prediction errors are not evenly distributed across space, showing clear geographic variation in model performance.
+
+During the Overnight period, many stations exhibit higher MAEs regardless of whether it is a weekday or weekend. This suggests that the model struggles to accurately capture bike usage patterns at night, likely due to lower and more irregular demand as well as sparse training data. A similar pattern is observed during weekday PM Rush hours, where error levels are elevated at multiple stations—possibly reflecting the difficulty in predicting highly dynamic, peak-time travel behavior.
+
+In contrast, prediction errors are relatively lower during the AM Rush and Mid-Day periods. This is especially true on weekends, where errors are both smaller and more evenly distributed across space. These findings indicate that the model performs better under more regular, leisure-oriented usage patterns, which are more typical of midday and weekend travel.
+
+In summary, the model shows varying levels of accuracy across both space and time. These results highlight the potential for improvement by incorporating additional explanatory variables or adopting more advanced modeling strategies to better capture demand in specific periods and locations.
+
+
+
+***Error exploration: Analyze model errors (e.g., why does it fail at certain times or stations?).***
+
+An analysis of the model's prediction errors reveals several consistent patterns. First, the model tends to underperform during nighttime hours (Overnight) across both weekdays and weekends. This may be due to the irregular and sparse nature of bike usage during these hours, which limits the model’s ability to learn reliable patterns from the training data. Similarly, weekday PM Rush hours also show elevated prediction errors at many stations, likely reflecting the challenge of capturing sharp surges in demand during high-traffic periods.
+
+Spatially, error distribution is not uniform across the city. While central stations tend to have lower errors, peripheral stations and those in lower-demand areas often exhibit higher MAEs. This suggests that the model is better tuned for typical, high-volume locations and struggles where usage is more variable or infrequent.
+
+On the other hand, the model performs relatively well during the AM Rush and Mid-Day periods, particularly on weekends, when travel patterns are more regular and likely leisure-oriented. The lower and more evenly distributed errors during these times indicate that the model is more effective when demand is stable and predictable.
+
+These findings suggest that improving model accuracy may require richer temporal features, such as special event indicators or dynamic weather variables, and potentially station-specific modeling for high-variance locations.
+
+```{r}
+week_predictions %>% 
+    mutate(interval60 = map(data, pull, interval60),
+           from_station_id = map(data, pull, start_station), 
+           from_latitude = map(data, pull, from_latitude), 
+           from_longitude = map(data, pull, from_longitude),
+           dotw = map(data, pull, dotw),
+           Percent_Taking_Public_Trans = map(data, pull, Percent_Taking_Public_Trans),
+           Med_Inc = map(data, pull, Med_Inc),
+           Percent_White = map(data, pull, Percent_White)) %>%
+    select(interval60, from_station_id, from_longitude, 
+           from_latitude, Observed, Prediction, Regression,
+           dotw, Percent_Taking_Public_Trans, Med_Inc, Percent_White) %>%
+    unnest() %>%
+  filter(Regression == "DTime_Space_FE_timeLags")%>%
+  mutate(weekend = ifelse(dotw %in% c("周日", "周六"), "Weekend", "Weekday"),
+         time_of_day = case_when(hour(interval60) < 7 | hour(interval60) > 18 ~ "Overnight",
+                                 hour(interval60) >= 7 & hour(interval60) < 10 ~ "AM Rush",
+                                 hour(interval60) >= 10 & hour(interval60) < 15 ~ "Mid-Day",
+                                 hour(interval60) >= 15 & hour(interval60) <= 18 ~ "PM Rush")) %>%
+  filter(time_of_day == "AM Rush") %>%
+  group_by(from_station_id, Percent_Taking_Public_Trans, Med_Inc, Percent_White) %>%
+  summarize(MAE = mean(abs(Observed-Prediction), na.rm = TRUE))%>%
+  gather(-from_station_id, -MAE, key = "variable", value = "value")%>%
+  ggplot(.) +
+  geom_point(aes(x = value, y = MAE), alpha = 0.4) +
+  geom_smooth(aes(x = value, y = MAE), method = "lm", se = FALSE) +
+  facet_wrap(~variable, scales = "free") +
+  labs(title = "Errors as a function of socio-economic variables",
+       y = "Mean Absolute Error (Trips)") +
+  plotTheme
+```
+
+This figure illustrates the relationship between model prediction errors (measured by Mean Absolute Error per station) and three socio-economic variables at the census tract level: Median Household Income (Med_Inc), Percent Taking Public Transit, and Percent White.
+
+The left panel shows a positive correlation between median income and prediction error. Stations located in higher-income areas tend to have larger average errors, suggesting that the model may struggle to accurately capture bike usage behavior in more affluent neighborhoods, possibly due to less consistent or less predictable usage patterns in those areas.
+
+In contrast, the middle panel indicates a negative association between error and the percentage of commuters using public transit. Areas with higher transit use tend to have lower prediction errors, likely because travel patterns in these areas are more structured and predictable, aligning better with the temporal and spatial features used in the model.
+
+The right panel shows a slightly positive relationship between error and the percentage of white residents. Although the trend is weaker, it may point to demographic-related differences in trip behavior or data sparsity in certain neighborhoods.
+
+These patterns suggest that socio-economic context plays a role in prediction performance, and future modeling efforts could benefit from integrating such variables either directly into the model or as part of a post-model adjustment process.
+
+***Rebalancing application: Discuss how the model’s predictions can inform the rebalancing strategy (e.g., truck allocation or incentive design).***
+
+The model's station-level and time-specific predictions can directly support bike rebalancing operations in several ways. First, by identifying stations with consistently high predicted demand (e.g., during weekday AM or PM rush), operators can proactively allocate more rebalancing trucks or schedule more frequent visits to those hotspots. Conversely, stations with low or stable predicted demand may require fewer interventions, allowing resources to be used more efficiently.
+
+In addition, temporal patterns in the predictions—such as spikes in usage before commuting hours or on weekends in leisure areas—can inform incentive programs to encourage riders to return bikes to under-served stations. For example, dynamic pricing or credit bonuses can be introduced during specific times or in specific neighborhoods where predicted imbalances are likely to occur.
+
+Finally, by analyzing where the model tends to underperform, such as during PM rush or in high-income areas, rebalancing strategies can be adjusted with built-in buffers or contingency plans. This integration of predictive modeling with operational decision-making can help reduce shortages and surpluses, improve system reliability, and enhance user satisfaction.
+
+### 5. Conclusion and Discussion
+***Summarize the effectiveness of the model for the bike rebalancing plan. Discuss its utility in forecasting bike demand and informing rebalancing. Reflect on any challenges and how the model could be improved.***
+
+This study demonstrates that the space-time regression model, especially when incorporating temporal lags, can effectively capture key patterns in bike share usage across Philadelphia. The model provides reasonably accurate predictions under typical demand conditions, particularly during mid-day and weekend periods, and shows strong potential for supporting rebalancing decisions.
+
+The predictive outputs can inform operational planning by identifying high-demand stations and time windows in advance, allowing for better allocation of rebalancing trucks and the design of targeted user incentives. Spatial and temporal prediction maps further offer actionable insights into where and when imbalances are most likely to occur.
+
+However, the model exhibits limitations in capturing high-volume spikes, especially during weekday PM rush hours and in areas with more irregular demand patterns (e.g., high-income neighborhoods or low-transit zones). Errors are also spatially uneven, suggesting that local context matters, and a one-size-fits-all model may not be sufficient.
+
+To improve performance, future work could incorporate real-time data feeds, special events, weather variations, or even non-linear modeling approaches (e.g., random forest or gradient boosting). Exploring station-specific models or hierarchical frameworks may also help tailor predictions to diverse urban contexts.
+
+Overall, the model serves as a valuable starting point for integrating predictive analytics into bike share operations, but continued refinement is needed to enhance precision and operational relevance.
+

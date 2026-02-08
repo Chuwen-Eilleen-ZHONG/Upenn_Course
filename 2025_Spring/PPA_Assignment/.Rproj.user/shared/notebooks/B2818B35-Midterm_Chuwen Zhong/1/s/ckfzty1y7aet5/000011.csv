@@ -1,0 +1,2 @@
+"0","sale$log_price<-log(sale$price) #log transform"
+"0","hist(sale$log_price) "

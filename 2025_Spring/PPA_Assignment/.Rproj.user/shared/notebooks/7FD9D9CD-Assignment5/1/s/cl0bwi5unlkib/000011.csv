@@ -1,0 +1,8 @@
+"0","week_predictions %>%"
+"0","  dplyr::select(week, Regression, MAE) %>%"
+"0","  gather(Variable, MAE, -Regression, -week) %>%"
+"0","  ggplot(aes(week, MAE)) + "
+"0","    geom_bar(aes(fill = Regression), position = ""dodge"", stat=""identity"") +"
+"0","    scale_fill_manual(values = palette5) +"
+"0","    labs(title = ""Mean Absolute Errors by model specification and week"") +"
+"0","  plotTheme"

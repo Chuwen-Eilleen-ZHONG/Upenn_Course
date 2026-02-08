@@ -1,0 +1,208 @@
+---
+title: "HW 3: Linear Regression Homework"
+author: "Chuwen Zhong"
+output: 
+  html_document:
+    theme: flatly
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## **Introduction**
+This assignment explores linear regression modeling using a new dataset, focusing on assumption checks and model interpretation. Students will fit a regression model, check assumptions, and interpret the results in a structured, easy-to-grade format.
+
+---
+
+## **1. Load Packages & Data**
+```{r load_packages, message=FALSE, warning=FALSE}
+#install.packages(c("tidyverse", "broom", "ggplot2", "caret", "car", "MASS"))
+library(tidyverse)
+library(broom)
+library(ggplot2)
+library(caret)
+library(car)
+library(MASS)
+```
+
+### **Load New Dataset**
+For this assignment, we will use the built-in `Boston` dataset from the `MASS` package, which contains housing data from different neighborhoods in Boston.
+```{r load_data}
+data("Boston")
+boston_data <- as_tibble(Boston)
+head(boston_data)
+```
+
+---
+
+## **2. Exploratory Data Analysis**
+### **2.1 Summary Statistics**
+```{r summary_stats}
+summary(boston_data)
+```
+
+### **2.2 Scatter Plots for Relationship Exploration**
+```{r scatter_plots}
+ggplot(boston_data, aes(x = rm, y = medv)) +
+  geom_point() +
+  geom_smooth(method = "lm", color = "red") +
+  labs(title = "Relationship Between Number of Rooms and Median Home Value")
+```
+
+---
+
+## **3. Fit a Linear Regression Model**
+The response variable is `medv` (median home value), and predictors include `rm` (average rooms per house), `lstat` (percentage of lower-income population), and `crim` (crime rate per capita).
+```{r linear_regression}
+model <- lm(medv ~ rm + lstat + crim, data = boston_data)
+summary(model)
+```
+
+### **Interpretation Questions:**
+- What does the coefficient for `rm` suggest about the impact of more rooms on home prices?  
+The coefficient for rm (5.21695) suggests that for each additional room in a house, the median home value (medv) increases by approximately $5216.95 (since medv is in units of $1000). This effect is statistically significant (p < 2e-16*), indicating a strong positive relationship between the number of rooms and home prices.
+
+- Does `lstat` negatively or positively affect home value? Is this expected?  
+The coefficient for lstat (-0.57849) is negative, meaning that as the percentage of lower-status population (lstat) increases, home values decrease. Specifically, for each 1% increase in lstat, the median home value decreases by $578.49. This effect is also highly significant (p < 2e-16*).
+
+- How well does the model fit the data (look at R² and Adjusted R²)?  
+Multiple R² = 0.6459 → The model explains 64.59% of the variance in home prices (medv), which indicates a moderately strong fit.
+Adjusted R² = 0.6437 → After accounting for the number of predictors, the model still explains 64.37% of the variance, meaning that adding rm, lstat, and crim contributes meaningfully to explaining home prices.
+
+---
+
+## **4. Checking OLS Assumptions**
+### **4.1 Residual Diagnostics**
+```{r residual_diagnostics}
+par(mfrow = c(2, 2))
+plot(model)
+```
+
+
+- **Residuals vs Fitted Plot**: If a pattern exists, non-linearity may be present.  
+This plot is used to check the linearity assumption and whether the variance of residuals remains constant (homoscedasticity). Ideally, residuals should be randomly scattered around the zero line without a clear pattern. However, in this case, there appears to be a slight curve in the residuals, suggesting potential non-linearity in the model. This indicates that the relationship between the predictors and the response variable may not be strictly linear, and a transformation or adding polynomial terms might be necessary.
+- **Q-Q Plot**: Checks if residuals are normally distributed.  
+The Q-Q plot assesses whether the residuals follow a normal distribution. If residuals are normally distributed, they should align closely with the diagonal reference line. Here, the residuals deviate at the tails (particularly in the upper-right and lower-left corners), suggesting some degree of non-normality. This deviation could indicate the presence of outliers or that a transformation (such as log or Box-Cox) may be needed to improve normality.
+- **Scale-Location Plot**: Detects heteroscedasticity.  
+This plot examines the assumption of homoscedasticity (constant variance of residuals). Ideally, residuals should be evenly spread across all fitted values, and the red trend line should remain relatively flat. In this case, the trend line shows some upward movement, suggesting that variance increases as fitted values increase. This indicates potential heteroscedasticity, which may require transformation or weighted least squares regression to address.
+- **Residuals vs Leverage**: Identifies influential observations.  
+This plot helps identify influential observations with high leverage. Points with large standardized residuals and high leverage can disproportionately impact the regression model. The Cook’s distance contours (dashed lines) indicate the influence of individual points. A few points (e.g., 369, 375, and 366) appear to have high leverage, meaning they may significantly influence the model's estimates. These points should be examined closely to determine whether they are valid data points or potential outliers that should be removed.
+
+### **4.2 Multicollinearity Check**
+```{r vif_check}
+vif(model)
+```
+- VIF values above **5** indicate high multicollinearity.  
+The VIF results (rm: 1.616, lstat: 1.941, crim: 1.271) indicate low multicollinearity, as all values are below 5. This means the predictors are not strongly correlated with each other, so multicollinearity is not a concern.
+
+---
+
+## **5. Model Refinement: Log Transformations**
+If assumptions are violated, log-transforming variables can improve the model.
+```{r log_transform}
+boston_data <- boston_data %>% mutate(
+  log_medv = log(medv),
+  log_lstat = log(lstat + 1)
+)
+
+log_model <- lm(log_medv ~ rm + log_lstat + crim, data = boston_data)
+summary(log_model)
+```
+- Compare the R² of both models. Does the transformation improve fit?  
+The first model (medv ~ rm + lstat + crim) has an R² of 0.6459, while the second model (log_medv ~ rm + log_lstat + crim) has a higher R² of 0.743. This suggests that the transformation (taking the logarithm of medv and lstat) improves the model’s fit, explaining a greater proportion of variance in the response variable. Additionally, the second model has a lower residual standard error (0.2078 vs. 5.49), indicating better predictive accuracy. Overall, the transformation enhances the model’s performance.
+
+---
+
+## **6. Model Performance & Cross-Validation**
+```{r cross_validation}
+set.seed(123)
+train_control <- trainControl(method = "cv", number = 10)
+cv_model <- train(medv ~ rm + lstat + crim, data = boston_data, method = "lm", trControl = train_control)
+cv_model
+```
+
+---
+
+## **7. Homework Assignment (10 Points)**
+Answer the following questions and submit your answer in a nice R Markdown file.
+
+### **Part 1: Model Interpretation (4 Points)**
+1. What does the coefficient for `rm` mean in the original model? (1 point)  
+The coefficient for rm (5.21695) suggests that for each additional room in a house, the median home value (medv) increases by approximately $5216.95 (since medv is in units of $1000). 
+
+2. How does `lstat` impact median home value, and why? (1 point)  
+The coefficient for lstat (-0.57849) is negative, meaning that as the percentage of lower-status population (lstat) increases, home values decrease. Specifically, for each 1% increase in lstat, the median home value decreases by $578.49. This effect is highly significant (p < 2e-16*).
+
+3. Is crime rate (`crim`) statistically significant? Justify using the p-value. (1 point)  
+The p-value for crim is 0.00139, which is less than 0.05. This indicates that crim is statistically significant at the 5% significance level. Since its p-value is also below 0.01, it remains significant even at the stricter 1% level. This suggests that crim (crime rate) has a meaningful impact on medv (home values) in this model.
+
+4. How well does the original model explain home values (interpret R² and Adjusted R²)? (1 point)  
+R² = 0.6459: This means that 64.59% of the variance in medv (home values) is explained by the model’s predictors (rm, lstat, and crim). This suggests a moderate to strong fit.
+Adjusted R² = 0.6437: Since Adjusted R² accounts for the number of predictors, it provides a more reliable measure. The small difference from R² (0.6459 → 0.6437) suggests that all predictors contribute meaningfully to the model, and there isn’t much overfitting due to unnecessary variables.
+
+### **Part 2: Assumption Checks & Model Improvement (4 Points)**
+5. Based on residual plots, is the model violating any OLS assumptions? (1 point)
+Based on the residual plots, the model appears to violate some Ordinary Least Squares (OLS) assumptions:
+Linearity assumption: The Residuals vs Fitted plot suggests some curvature in residuals, indicating potential non-linearity. This means the relationship between predictors and medv may not be purely linear.
+Homoscedasticity (constant variance of residuals): The Scale-Location plot shows an increasing trend, suggesting heteroscedasticity (variance of residuals is not constant). This could lead to inefficient estimates.
+Normality of residuals: The Q-Q plot shows deviations in the tails, meaning residuals may not be normally distributed. This can impact inference, such as confidence intervals and hypothesis tests.
+No high-leverage influential points: The Residuals vs Leverage plot indicates some high-leverage points (e.g., 369, 375, 366), which might unduly influence the regression results.
+
+6. What does the VIF test indicate about multicollinearity? (1 point)  
+The VIF results (rm: 1.616, lstat: 1.941, crim: 1.271) indicate low multicollinearity, as all values are below 5. This means the predictors are not strongly correlated with each other, so multicollinearity is not a concern.
+
+7. After log-transforming `lstat`, does model performance improve? Explain. (1 point)  
+The first model (medv ~ rm + lstat + crim) has an R² of 0.6459, while the second model (log_medv ~ rm + log_lstat + crim) has a higher R² of 0.743. This suggests that the transformation (taking the logarithm of medv and lstat) improves the model’s fit, explaining a greater proportion of variance in the response variable. Additionally, the second model has a lower residual standard error (0.2078 vs. 5.49), indicating better predictive accuracy. Overall, the transformation enhances the model’s performance.
+
+8. Compare RMSE from cross-validation to the model's residual standard error. Which suggests better predictive performance? (1 point)  
+Since the cross-validated RMSE (5.488) and the Residual Standard Error (5.49) are nearly identical, neither metric suggests significantly better predictive performance over the other. However, cross-validated RMSE is a more reliable measure of generalization because it evaluates the model on unseen data, whereas RSE only reflects training data fit. Thus, cross-validated RMSE is the better indicator of predictive performance.
+
+### **Part 3: Expanding the Model (2 Points)**
+9. Add `dis` (distance to employment centers) to the model. Does it improve fit? (1 point)
+```{r model_2}
+model_2<-lm(medv ~ rm + lstat + crim + dis, data = boston_data)
+summary(model_2)
+```
+**Adding dis (distance to employment centers) to the model slightly improves the fit:**
+R² increases from 0.6459 to 0.6577, meaning the new model explains 1.18% more variance in medv.
+Adjusted R² increases from 0.6437 to 0.6549, confirming that dis contributes meaningfully and is not just adding complexity.
+Residual Standard Error (RSE) decreases from 5.49 to 5.403, indicating lower overall prediction error.
+The p-value for dis is 3.76e-05, showing it is statistically significant.
+Overall, adding dis improves model fit, but the improvement is small. 
+
+10. Try another predictor from the dataset that you think might be relevant. Justify why you selected it and interpret its impact on the model. (1 point)
+```{r model_3}
+model_3<-lm(medv ~ rm + lstat + crim + black, data = boston_data)
+summary(model_3)
+```
+**Justification:**  
+The variable black represents a transformed measure of racial demographics in the area. Historically, neighborhood racial composition has been associated with housing prices due to social and economic factors, such as segregation, access to resources, and discriminatory housing policies. 
+
+**Comparing the two models:**  
+
+**Slight Improvement in Model Fit:**  
+R² increases from 0.6459 to 0.6541, indicating that black explains an additional 0.82% of the variance in housing prices (medv).  
+Adjusted R² increases from 0.6437 to 0.6513, confirming that black adds value to the model.
+
+**Statistical Significance:**  
+black has a positive coefficient (0.0102) and a p-value of 0.000602, indicating that it is statistically significant at the 0.1% level.  
+The positive sign suggests that higher values of black (which represent lower racial diversity due to the transformation formula) are associated with slightly higher housing prices.
+
+**Reduction in Residual Error:**  
+The residual standard error (RSE) decreases from 5.49 to 5.431, indicating a small improvement in prediction accuracy.
+
+**Conclusion:**  
+Adding black to the model slightly improves explanatory power and prediction accuracy, though the effect is relatively small. The significance of black suggests that neighborhood racial composition may play a role in housing prices, potentially reflecting historical socioeconomic factors.
+
+11. Wasn't this fun? (0 Points)  
+Yes!!!!I like playing with regression model!
+---
+
+## **Submission Instructions**
+- Submit a **fully documented R script or R Markdown file**.
+- Include **plots and model summaries** where relevant.
+- Provide **concise interpretations** for all responses.
+
+---

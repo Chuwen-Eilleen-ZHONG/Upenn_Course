@@ -1,0 +1,86 @@
+"0","library(dplyr)"
+"2","
+载入程序包：‘dplyr’
+
+"
+"2","The following objects are masked from ‘package:stats’:
+
+    filter, lag
+
+"
+"2","The following objects are masked from ‘package:base’:
+
+    intersect, setdiff, setequal, union
+
+"
+"0","library(sf)"
+"2","Linking to GEOS 3.12.1, GDAL 3.8.4, PROJ 9.3.1; sf_use_s2() is TRUE
+"
+"0","library(ggplot2)"
+"2","Need help? Try Stackoverflow: https://stackoverflow.com/tags/ggplot2
+"
+"0","library(corrplot)"
+"2","警告:"
+"2"," 程序包‘corrplot’是用R版本4.4.2 来建造的
+"
+"2","corrplot 0.95 loaded
+"
+"0","library(patchwork)"
+"2","警告:"
+"2"," 程序包‘patchwork’是用R版本4.4.2 来建造的
+"
+"0","library(units)"
+"2","udunits database from D:/软件安装包/R-4.4.1/library/units/share/udunits/udunits2.xml
+"
+"0","library(fastDummies)"
+"2","警告:"
+"2"," 程序包‘fastDummies’是用R版本4.4.3 来建造的
+"
+"0","library(tidycensus)"
+"0","library(stargazer)"
+"2","
+Please cite as: 
+
+"
+"2"," Hlavac, Marek (2022). stargazer: Well-Formatted Regression and Summary Statistics Tables.
+"
+"2"," R package version 5.2.3. https://CRAN.R-project.org/package=stargazer 
+
+"
+"0","library(car)"
+"2","警告:"
+"2"," 程序包‘car’是用R版本4.4.2 来建造的
+"
+"2","载入需要的程序包：carData
+"
+"2","警告:"
+"2"," 程序包‘carData’是用R版本4.4.2 来建造的
+"
+"2","
+载入程序包：‘car’
+
+"
+"2","The following object is masked from ‘package:dplyr’:
+
+    recode
+
+"
+"0","library(MASS)"
+"2","警告:"
+"2"," 程序包‘MASS’是用R版本4.4.2 来建造的
+"
+"2","
+载入程序包：‘MASS’
+
+"
+"2","The following object is masked from ‘package:patchwork’:
+
+    area
+
+"
+"2","The following object is masked from ‘package:dplyr’:
+
+    select
+
+"
+"0","options(scipen=999)"

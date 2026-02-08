@@ -1,0 +1,5 @@
+"0",""
+"0","grid.arrange(p_baths, p_heatedarea, "
+"0","             p_age, p_crime, "
+"0","             p_school, p_park, "
+"0","             ncol = 2) "

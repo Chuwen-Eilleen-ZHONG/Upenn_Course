@@ -1,0 +1,8 @@
+"0","as.data.frame(ride.panel) %>%"
+"0","    group_by(interval60) %>% "
+"0","    summarise_at(vars(starts_with(""lag""), ""Trip_Count""), mean, na.rm = TRUE) %>%"
+"0","    gather(Variable, Value, -interval60, -Trip_Count) %>%"
+"0","    mutate(Variable = factor(Variable, levels=c(""lagHour"",""lag2Hours"",""lag3Hours"",""lag4Hours"","
+"0","                                                ""lag12Hours"",""lag1day"")))%>%"
+"0","    group_by(Variable) %>%  "
+"0","    summarize(correlation = round(cor(Value, Trip_Count),2))"

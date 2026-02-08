@@ -1,0 +1,311 @@
+---
+title: "Assignment 4: Logistic Regression for Parole Reform"
+author: "Chuwen Zhong"
+date: "2025-04-05"
+output: 
+  html_document:
+    theme: flatly
+    highlight: tango
+---
+
+```{r setup, message=FALSE, warning=TRUE,include=FALSE}
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(caret)
+library(pROC)
+library(broom)
+library(patchwork)
+```
+
+```{r import data, message=FALSE, warning=FALSE}
+recidivism_ga<- read_csv("D:/UPenn CPLN/Year 1 Spring/CPLN 5920 PPA/Lecture/WEEK11/NIJ_s_Recidivism_Challenge_Full_Dataset_20240407.csv")
+```
+
+
+### ***1. Sensitivity vs. Specificity ***  
+
+***Begin by discussing the tradeoffs between sensitivity (catching true positives) and specificity (avoiding false positives). Which types of mistakes are more harmful in the context of parole? When might one be prioritized over the other?***
+
+Sensitivity represents how well the model can identify individuals who will actually reoffend. It is calculated as TP / (TP + FN). Specificity measures how well the model avoids incorrectly labeling non-reoffenders as high-risk, and is calculated as TN / (TN + FP).  
+
+If public safety is the top priority, sensitivity should be prioritized to avoid releasing individuals who pose a high risk. On the other hand, if the goal is to reduce wrongful incarceration, specificity should be emphasized to avoid keeping low-risk individuals in prison unnecessarily.  
+
+In my opinion, false negatives (releasing high-risk individuals) are more harmful than false positives, so increasing sensitivity is more important in this context.
+
+As for when one might be prioritized over the other:  
+
+Sensitivity may be prioritized in high-stakes situations where a false negative could lead to serious harm, for example, releasing someone who might commit a violent crime.  
+
+Specificity may be prioritized when the cost of unnecessary incarceration is high, or when fairness and justice reform are the main focus, such as in efforts to reduce mass incarceration or address racial bias.  
+
+
+### ***2.	Exploratory Data Analysis + Model Building ***  
+
+***Create plots to explore how key continuous and categorical variables relate to recidivism. Then iteratively build and test different models. You only need to report your final model, but your exploration should inform your choices.***
+
+```{r build binary outcome variables}
+recidivism_ga <- recidivism_ga %>%
+  mutate(recidivism_yes = if_else(Recidivism_Within_3years == TRUE, 1, 0))
+
+recidivism_ga <- na.omit(recidivism_ga)
+
+# Recidivism Rate by Age Group
+p1<-ggplot(recidivism_ga, aes(x = Age_at_Release, fill = factor(recidivism_yes))) +
+   geom_bar(position = "fill") +
+   labs(title = "Recidivism Rate by Age Group",
+       x = "Age Group",
+       y = "Proportion",
+       fill = "Recidivism (0 = No, 1 = Yes)") +
+  theme_minimal()
+
+# Recidivism vs Race
+p2<-ggplot(recidivism_ga, aes(x = Race, fill = factor(recidivism_yes))) +
+  geom_bar(position = "fill") +
+  labs(title = "Recidivism Rate by Race",
+       x = "Race", y = "Proportion",
+       fill = "Recidivism") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Education Level vs Recidivism
+p3<-ggplot(recidivism_ga, aes(x = Education_Level, fill = factor(recidivism_yes))) +
+  geom_bar(position = "fill") +
+  labs(title = "Recidivism Rate by Education Level",
+       x = "Education Level", y = "Proportion",
+       fill = "Recidivism") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Gang Affiliation vs Recidivism
+p4<-ggplot(subset(recidivism_ga, Gang_Affiliated != ""), 
+       aes(x = Gang_Affiliated, fill = factor(recidivism_yes))) +
+  geom_bar(position = "fill") +
+  labs(title = "Recidivism Rate by Gang Affiliation",
+       x = "Gang Affiliated", y = "Proportion",
+       fill = "Recidivism (0 = No, 1 = Yes)") +
+  theme_minimal()
+
+# Percent_Days_Employed vs Recidivism
+p5<-ggplot(recidivism_ga, aes(x = factor(recidivism_yes), y = Percent_Days_Employed, fill = factor(recidivism_yes))) +
+  geom_boxplot() +
+  labs(title = "Employment Rate vs. Recidivism",
+       x = "Recidivism (0 = No, 1 = Yes)",
+       y = "Percent of Days Employed") +
+  scale_fill_manual(values = c("lightblue", "tomato")) +
+  theme_minimal()
+
+p6<-ggplot(recidivism_ga, aes(x = factor(recidivism_yes), y = DrugTests_THC_Positive, fill = factor(recidivism_yes))) +
+  geom_boxplot() +
+  labs(title = "THC Positive Tests vs. Recidivism",
+       x = "Recidivism (0 = No, 1 = Yes)",
+       y = "THC Positive Test Count") +
+  scale_fill_manual(values = c("lightblue", "tomato")) +
+  theme_minimal()
+  
+p1 
+p2 
+p3 
+p4 
+p5 
+p6 
+  
+```
+
+Younger individuals have higher recidivism rates, especially those in the 18–27 age group.  
+Black individuals show slightly higher recidivism rates than White individuals, though the difference is not very pronounced.  
+Lower education levels are associated with higher recidivism, with those having less than a high school diploma showing the highest rates.  
+Individuals with gang affiliation are more likely to reoffend than those without.  
+People who did not reoffend had higher employment rates, while those who reoffended had a lower median percentage of days employed.  
+Individuals who recidivated had significantly higher THC positive test counts than those who did not.
+
+
+```{r model}
+set.seed(1234)
+trainIndex <- createDataPartition(recidivism_ga$recidivism_yes, p = 0.7, list = FALSE)
+train <- recidivism_ga[trainIndex, ]
+test <- recidivism_ga[-trainIndex, ]
+
+model <- glm(recidivism_yes ~ Age_at_Release + Gang_Affiliated + Percent_Days_Employed + Race + Education_Level+DrugTests_THC_Positive,
+             data = train, family = "binomial")
+
+summary(model)
+```
+
+### ***3. Interpretation of Model ***  
+
+***Present a clean table of your final model’s coefficients. Then explain 2–3 of the most important predictors in your own words. What do they tell us about who is most at risk for reoffending? Avoid technical jargon — aim for clarity. Take the exponent to get the odds ratios!***
+```{r Interpretation of Model }
+summary_table <- tidy(model) %>%
+  mutate(
+    odds_ratio = exp(estimate),
+    significance = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01 ~ "**",
+      p.value < 0.05 ~ "*",
+      p.value < 0.1 ~ ".",
+      TRUE ~ ""
+    )
+  ) %>%
+  select(term, estimate, odds_ratio, p.value, significance)
+
+print(summary_table)
+```
+
+1. THC Positive Tests (Odds Ratio ≈ 4.76)
+People who test positive for marijuana more often are much more likely to reoffend. This suggests a strong connection between drug use and returning to prison — nearly 5 times the odds compared to those who never test positive.
+
+2. Employment (Odds Ratio ≈ 0.33)
+Those who are employed for a greater percentage of time after release are much less likely to reoffend. In other words, having a job really helps people stay out of trouble.
+
+3. Gang Affiliation (Odds Ratio ≈ 2.15)
+People who are part of a gang are more than twice as likely to reoffend compared to non-gang members. This suggests that people with gang ties are more likely to return to prison.
+
+### ***4. Cutoff Exploration*** 
+
+Evaluate your model at at least 3 different cutoff values (e.g., 0.4, 0.5, 0.75). For each, calculate and report sensitivity, specificity, precision, and show the confusion matrix. What do you notice about the tradeoffs as the cutoff changes?
+
+```{r Cutoff Exploration, cutoff = 0.5}
+test_probs <- predict(model, newdata = test, type = "response")  
+threshold_1 <- 0.50 
+test_preds_1 <- ifelse(test_probs > threshold_1, 1, 0)
+
+metrics1 <- test %>% 
+  mutate(pred = test_preds_1, pro = test_probs) %>%
+  summarise(
+    Sensitivity = sum(pred == 1 & recidivism_yes == 1) / sum(recidivism_yes == 1),
+    Specificity = sum(pred == 0 & recidivism_yes == 0) / sum(recidivism_yes == 0),
+    Precision   = sum(pred == 1 & recidivism_yes == 1) / sum(pred == 1),
+    N = n()
+  )
+
+print(metrics1)
+
+
+confusionMatrix(as.factor(test_preds_1), as.factor(test$recidivism_yes), positive = "1")
+```
+
+```{r cutoff = 0.4}
+threshold_2 <- 0.40
+test_preds_2 <- ifelse(test_probs > threshold_2, 1, 0)
+
+metrics2 <- test %>% 
+  mutate(pred = test_preds_2, pro = test_probs) %>%
+  summarise(
+    Sensitivity = sum(pred == 1 & recidivism_yes == 1) / sum(recidivism_yes == 1),
+    Specificity = sum(pred == 0 & recidivism_yes == 0) / sum(recidivism_yes == 0),
+    Precision   = sum(pred == 1 & recidivism_yes == 1) / sum(pred == 1),
+    N = n()
+  )
+
+print(metrics2)
+
+confusionMatrix(as.factor(test_preds_2), as.factor(test$recidivism_yes), positive = "1")
+```
+
+```{r cutoff = 0.75}
+threshold_3 <- 0.75
+test_preds_3 <- ifelse(test_probs > threshold_3, 1, 0)
+
+metrics3 <- test %>% 
+  mutate(pred = test_preds_3, pro = test_probs) %>%
+  summarise(
+    Sensitivity = sum(pred == 1 & recidivism_yes == 1) / sum(recidivism_yes == 1),
+    Specificity = sum(pred == 0 & recidivism_yes == 0) / sum(recidivism_yes == 0),
+    Precision   = sum(pred == 1 & recidivism_yes == 1) / sum(pred == 1),
+    N = n()
+  )
+
+print(metrics3)
+
+confusionMatrix(as.factor(test_preds_3), as.factor(test$recidivism_yes), positive = "1")
+```
+
+***What do you notice about the tradeoffs as the cutoff changes?***  
+
+As the cutoff increases from 0.4 to 0.75, the following pattern can be observed:  
+
+A lower cutoff (such as 0.4) makes the model more lenient in predicting the positive class (predicting 1), which results in higher sensitivity — the model is able to correctly identify most of the actual reoffenders. However, this also leads to a large number of false positives, causing specificity to drop significantly.  
+
+In contrast, when the cutoff is increased to 0.75, the model becomes more conservative and only predicts a positive case when it is highly confident. This leads to a notable decrease in sensitivity, meaning that many actual reoffenders are missed, but specificity improves considerably because fewer negative cases are incorrectly labeled as positive.  
+
+This trade-off is also clearly reflected in Precision. When the cutoff is set at 0.75, Precision is relatively high (0.8230), meaning that although the model predicts fewer individuals to reoffend, most of those predictions are correct. In contrast, when the cutoff is lowered to 0.4, the model is able to identify more actual reoffenders, but Precision decreases due to a larger number of false positives.  
+
+### ***5. Equity Audit by Race and Age Group***
+***Using your testing set, summarize model performance separately for combinations of race and age group. Are some groups more likely to be misclassified? What patterns do you observe, and what concerns might they raise?***
+```{r group metric}
+group_metric_summary <- test %>%
+  mutate(pred = test_preds_1, prob = test_probs) %>%
+  group_by(Race, Age_at_Release) %>%
+  summarise(
+    Sensitivity = sum(pred == 1 & recidivism_yes == 1) / sum(recidivism_yes == 1),
+    Specificity = sum(pred == 0 & recidivism_yes == 0) / sum(recidivism_yes == 0),
+    Precision   = sum(pred == 1 & recidivism_yes == 1) / sum(pred == 1),
+    N = n(),
+    .groups = "drop"
+  )
+
+print(group_metric_summary)
+```
+
+Here, I used the model with a cutoff of 0.5.  
+
+These results reveal noticeable differences in model performance across combinations of race and age, indicating that the model does not perform uniformly across all groups. Overall, younger individuals—especially those aged 18 to 22—tend to have higher sensitivity, meaning they are more likely to be predicted as reoffenders. However, their specificity is relatively low, suggesting that a significant portion of individuals who will not reoffend are being incorrectly classified as high risk.  
+
+In addition, Black individuals across most age groups exhibit higher sensitivity compared to White individuals, particularly in younger age brackets. At the same time, their specificity is markedly lower, indicating a higher false positive rate. This pattern may suggest a potential bias in the model, where it is more likely to classify Black individuals—especially younger ones—as likely to reoffend.  
+
+These imbalanced outcomes raise important concerns about equity. In high-stakes contexts like criminal justice, such biases could reinforce existing societal inequalities and lead to unjust treatment of certain demographic groups.
+
+### ***6. Cost-Benefit Analysis***  
+***Estimate the financial cost of a false negative (someone reoffending after being released) vs. a false positive (someone kept in prison unnecessarily). Use these estimates to inform your thinking about a reasonable cutoff. (just google a reasonable value)***
+
+Financial cost of a false negative refers to a case where the model predicts that someone will not reoffend (and is released), but the person actually reoffends. This not only poses a threat to public safety but also leads to significant economic costs. According to data from the U.S. Bureau of Justice Statistics, in 2016 the total direct government cost of the criminal justice system was approximately $295.6 billion, with an average cost of about $134,400 per incarcerated individual. In addition, each reoffense can result in new victims, further increasing both the social and economic burden.
+
+Financial cost of a false positive occurs when the model predicts someone will reoffend (and they are kept in prison), but the person would not have reoffended if released. This results in unnecessary incarceration. Based on state-level data, the average annual cost of incarceration per inmate is around $31,286.
+
+When comparing the financial impact of these two types of errors, the cost of a false negative is likely to be much higher, as it includes not only multiple rounds of criminal justice processing but also victim-related losses, which can be severe, far-reaching, and difficult to quantify or reverse.
+
+Therefore, considering that false negatives are more “expensive” and carry greater social risk, it may be reasonable to choose a slightly lower or moderate cutoff. Although this would result in reduced precision and specificity, it represents a more safety-conscious approach. A recommended cutoff range could be between 0.4 and 0.5, striking a balance between minimizing reoffense risk and avoiding unnecessary incarceration.
+
+### ***7. Policy Recommendation***  
+
+***Write a brief memo or bullet-point summary to the Governor’s staff. Based on your findings, what cutoff value should become the new standard? Justify your recommendation using evidence from your modeling, your cost analysis, and your equity review.***
+
+***1. Background***  
+
+We conducted a performance evaluation of the recidivism prediction model, examining how different decision thresholds (cutoffs) affect its behavior. This analysis included model performance metrics, financial cost estimation, and an equity assessment. The model currently uses a default cutoff value of 0.5.
+
+***2. Key Findings***  
+
+Model performance changes significantly with different cutoff values:  
+At lower cutoffs (e.g., 0.4), the model shows much higher sensitivity, meaning it is more effective at identifying individuals who are likely to reoffend.  
+However, this also increases the false positive rate, resulting in more individuals who would not reoffend being incorrectly flagged and potentially incarcerated.  
+Cost analysis shows that false negatives are more expensive:
+Each reoffense can result in social and economic costs estimated at over $100,000 per incident.  
+In contrast, the cost of unnecessarily incarcerating someone for one year averages around $31,000.  
+Therefore, reducing false negatives aligns better with societal cost efficiency and public safety.  
+Equity analysis indicates disparities in model performance across demographic groups:  
+Younger individuals—especially young Black individuals—tend to have high sensitivity but lower specificity, suggesting they may be systematically overestimated in terms of risk.  
+This raises concerns about potential bias and unequal treatment, warranting further monitoring and adjustment.
+
+***3. Policy Recommendation***  
+
+We recommend adjusting the model’s decision threshold to the range of 0.4–0.45 to reduce the likelihood of releasing high-risk individuals.  
+This threshold range consistently shows higher sensitivity across evaluations, making the model more effective at preventing reoffending.  
+While precision and specificity may decrease slightly, these changes are within acceptable limits and offset by the reduction in overall societal cost.  
+We also recommend ongoing monitoring of demographic disparities and implementing fairness adjustments to prevent the reinforcement of existing inequities.  
+
+***4. Suggested Next Steps***  
+
+Continuously track model performance following implementation of the new threshold; Establish a manual review process for individuals flagged as high risk to reduce potential misclassifications;  
+Explore fairness-enhancing algorithms (e.g., Equalized Odds) to improve the model’s equity across different population groups.
+
+
+
+
+
+
+
+
+
+

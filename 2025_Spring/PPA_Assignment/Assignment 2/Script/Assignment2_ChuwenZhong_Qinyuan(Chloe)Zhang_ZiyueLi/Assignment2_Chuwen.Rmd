@@ -1,0 +1,311 @@
+---
+title: 'Assignment2: Neighborhood Indicators'
+author: "Chuwen Zhong, Qinyuan(Chloe) Zhang, Ziyue Li"
+date: "2025-02-15"
+output:
+  html_document: 
+    theme: "flatly"
+    highlight: tango
+---
+
+### Part 1. Select Your Data
+```{r setup, message=FALSE, warning=FALSE}
+library(sf)
+library(dplyr)
+library(tidycensus)
+library(ggplot2)
+library(tidyr)
+library(patchwork)
+```
+
+This project is going to evaluate the livability of Philadelphia census tracts. We chose vacancy rate, crime rate and transit accessibility to assess neighborhood livability because they capture fundamental aspects of urban quality of life. 
+
+Here is how we evaluate the indicators:
+
+  1) Property vacancy rate - Higher vacancy rates indicate lower livability.  
+  
+  2) Crime incident count per census tract - Higher crime rates indicate lower livability.  
+  
+  3) Proximity to trolley and high-speed stations - Census tracts within a 2640-feet buffer (10-minute walking distance) and 5280-feet buffer(20-minute walking distance) of these stations are considered to have higher livability.  
+  
+Vacancy rate reflects economic vitality and housing market health; Crime rate impacts safety and community stability and transit accessibility influences mobility and economic opportunities. These factors collectively offer a multidimensional perspective on livability, ensuring a more comprehensive assessment than any single metric alone.  
+
+We also defined census tracts as the primary unit of analysis because they are small enough to reveal neighborhood-level patterns and still align with commonly used demographic and economic datasets from the American Community Survey.  
+
+For the limitations, we are not rigorous enough in the equal weighting, each indicator is currently given equal weight, but in reality, crime may have a larger impact on livability than vacancy or transit accessibility. Hence, we may need further research in equal weighting criteria.
+
+Here are the data source we used:  
+
+  1) Property vacancy rate (https://cityofphiladelphia.github.io/carto-api-explorer/#opa_properties_public)  
+  
+  2) Crime incident points (https://opendataphilly.org/datasets/crime-incidents/)  
+  
+  3) Trolley and high-speed station locations (https://opendataphilly.org/datasets/septa-routes-stops-locations/)
+  
+```{r load variables, message=FALSE, warning=FALSE, echo=TRUE,results='hide'}
+vacant<-st_read("../Data/VacantLandData/VacantLandData/VacantLand.shp")
+property<-st_read("../Data/opa_properties_public.geojson")
+crime<-st_read("../Data/incidents_part1_part2/incidents_part1_part2/incidents_part1_part2.shp")
+trolley<-st_read("../Data/Trolley_Stations/Trolley_Stations.shp")
+highspeed<-st_read("../Data/Highspeed_Stations/Highspeed_Stations.shp")
+
+variables<-load_variables(2022,"acs5", cache=TRUE)
+tracts<-get_acs(
+  geography = "tract",
+  variables = "B01003_001",
+  state="PA",
+  county="Philadelphia",
+  geometry = TRUE,
+  year=2022
+)
+county<-get_acs(
+  geography = "county",
+  variables = "B01003_001",
+  state="PA",
+  county="Philadelphia",
+  geometry = TRUE,
+  year=2022
+)
+```
+### Part 2. Process & Clean the Data
+```{r, message=FALSE, warning=FALSE}
+property<-st_transform(property,crs=2272)
+crime<-st_transform(crime,crs=2272)
+trolley<-st_transform(trolley,crs=2272)
+highspeed<-st_transform(highspeed,crs=2272)
+tracts<-st_transform(tracts,crs=2272)
+county<-st_transform(county,crs = 2272)
+
+
+property_philly<-property[st_intersects(property,county,sparse = FALSE),]
+```
+
+### Part 3. Perform Spatial Operations
+
+1.Calculate the property vacancy rate for each census tract.
+```{r Property vacancy rate statistics, message=FALSE, warning=FALSE}
+property_philly_tracts<-st_join(property_philly,tracts)
+
+Property_vacancy_rate <- property_philly_tracts %>%
+  group_by(NAME) %>%
+  mutate(
+    total_properties = n(),  
+    vacant_properties = sum(grepl("VACANT", category_code_description, ignore.case = TRUE)), 
+    vacancy_rate = vacant_properties / total_properties  
+  ) %>%
+  ungroup()
+
+vacancy_tracts <- Property_vacancy_rate %>%
+  select(GEOID, NAME, total_properties, vacant_properties, vacancy_rate) %>%
+  mutate(vacancy_rate = vacancy_rate * 100) %>%
+  st_drop_geometry() %>%
+  filter(!is.na(vacancy_rate)) %>% 
+  distinct() 
+
+tracts_aggregated <- tracts %>% 
+  left_join(vacancy_tracts, by = "GEOID")
+```
+
+2.Count the number of aggravated incidents in each census tract.
+```{r incidents, message=FALSE, warning=FALSE}
+crimes_aggravated<-crime %>% 
+  filter(grepl("Aggravated",text_gener,ignore.case=TRUE))
+
+crimes_aggravated_sf <- crimes_aggravated %>%
+  st_transform(crs = 2272) %>%      
+  st_join(tracts, join = st_intersects)  
+  
+crimes_tracts <- crimes_aggravated_sf %>%
+  group_by(NAME) %>%                
+  summarize(crime_count = n()) %>%  
+  ungroup() %>% 
+  distinct() %>% 
+  filter(!is.na(NAME) & !is.na(crime_count)) %>% 
+  st_drop_geometry()
+
+tracts_aggregated <-tracts_aggregated %>% 
+  left_join(crimes_tracts,by=c("NAME.x"="NAME"))
+```
+
+3.Evaluate the accessibility of each census tract to public transportation infrastructure.
+```{r transit buffer, message=FALSE, warning=FALSE}
+trolley_buffer_10 <- st_buffer(trolley, dist = 2640)    
+highspeed_buffer_10 <- st_buffer(highspeed, dist = 2640)
+transit_buffer_10 <- st_union(trolley_buffer_10, highspeed_buffer_10)
+
+trolley_buffer_20 <- st_buffer(trolley, dist = 5280)    
+highspeed_buffer_20 <- st_buffer(highspeed, dist = 5280)
+transit_buffer_20 <- st_union(trolley_buffer_20, highspeed_buffer_20)
+
+tracts_aggregated <- tracts_aggregated  %>%
+  mutate(
+    accessibility = case_when(
+      rowSums(st_intersects(., transit_buffer_10, sparse = FALSE), na.rm = TRUE) > 0 ~ "High",
+      rowSums(st_intersects(., transit_buffer_20, sparse = FALSE), na.rm = TRUE) > 0 ~ "Medium",
+      TRUE ~ "Low"
+    )
+  )
+```
+
+4.Create a new composite indicator by combining multiple indicators into a single categorical variable (e.g., “Low Risk”, “Moderate Risk”, “High Risk” based on your three indicator variables). 
+```{r new composite indicator, message=FALSE, warning=FALSE}
+quantiles_vacant <- quantile(tracts_aggregated$vacancy_rate, probs = c(1/3, 2/3), na.rm = TRUE)
+tracts_aggregated <- tracts_aggregated %>%
+  mutate(
+    vacancy_level= case_when(
+      vacancy_rate <= quantiles_vacant[1] ~ "Low",
+      vacancy_rate > quantiles_vacant[1] & vacancy_rate <= quantiles_vacant[2] ~ "Medium",
+      vacancy_rate > quantiles_vacant[2] ~ "High"
+    )
+  )
+
+quantiles_crime <- quantile(tracts_aggregated$crime_count, probs = c(1/3, 2/3), na.rm = TRUE)
+tracts_aggregated <- tracts_aggregated %>%
+  mutate(
+    crimes_level= case_when(
+      crime_count <= quantiles_crime[1] ~ "Low",
+      crime_count > quantiles_crime[1] & crime_count <= quantiles_crime[2] ~ "Medium",
+      crime_count > quantiles_crime[2] ~ "High"
+    )
+  )
+```
+
+
+```{r Score-based,message=FALSE, warning=FALSE}
+tracts_aggregated <- tracts_aggregated %>%
+  mutate(
+    crime_score = case_when(
+      crimes_level == "Low" ~ 3,
+      crimes_level == "Medium" ~ 2,
+      crimes_level == "High" ~ 0
+    ),
+    vacant_score = case_when(
+      vacancy_level == "Low" ~ 3,
+      vacancy_level == "Medium" ~ 2,
+      vacancy_level == "High" ~ 1
+    ),
+    accessibility_score = case_when(
+      accessibility == "High" ~ 3,
+      accessibility == "Medium" ~ 2,
+      accessibility == "Low" ~ 1
+    ),
+    total_score = crime_score + vacant_score + accessibility_score,
+    livability_rating = case_when(
+      total_score >= 8 ~ "Excellent",
+      total_score == 7 ~ "Good",
+      total_score == 6 ~ "Fair",
+      total_score == 5 ~ "Poor",
+      total_score == 4 ~ "Very Poor",
+      total_score <= 3 ~ "Extremely Poor",
+      TRUE ~ "Unknown"
+    )
+  ) %>% 
+    select(-crime_score, -vacant_score, -accessibility_score, -total_score)
+```
+
+
+### Part 4. Visualization & Mapping (3 points)
+```{r}
+tracts_aggregated <- st_transform(tracts_aggregated, crs = 2272)
+
+# A 3-map series (could be faceted) showing raw values of the contributing indicators aggregated to the neighborhood.
+
+tracts_long <- tracts_aggregated %>%
+  select(geometry, crimes_level, vacancy_level, accessibility) %>%
+  pivot_longer(cols = c(crimes_level, vacancy_level, accessibility), 
+               names_to = "Indicator", values_to = "Level") %>% 
+  filter(!is.na(Level)) %>%
+  mutate(Level = factor(Level, levels = c("High", "Medium", "Low")))
+
+indicator_map <- ggplot(tracts_long) +
+  geom_sf(aes(fill = Level), color = "white", size = 0.2) +
+  facet_wrap(~ Indicator, ncol = 3) + 
+  scale_fill_manual(values = c("Low" = "#66c2a5", "Medium" = "#fc8d62", "High" = "#e78ac3")) +
+  theme_minimal() +
+  labs(title = "Census Tract Level Contributing Indicators",
+       fill = "Indicator Level") +
+  theme(
+    legend.position = "bottom",
+    legend.title = element_text(size = 12, face = "bold"),
+    legend.text = element_text(size = 10),
+    plot.title = element_text(hjust = 0.5, size = 14, face = "bold"),
+    axis.text = element_blank(),        
+    axis.ticks = element_blank(),        
+    panel.grid = element_blank(),       
+    panel.background = element_blank(),  
+    axis.line = element_blank()          
+  )
+
+
+print(indicator_map)
+
+
+rating_colors <- c(
+  "Excellent" = "#1a9641", 
+  "Good" = "#a6d96a", 
+  "Fair" = "#ffffbf", 
+  "Poor" = "#fdae61", 
+  "Very Poor" = "#d73027", 
+  "Extremely Poor" = "#4575b4" 
+)
+
+tracts_aggregated <- tracts_aggregated %>%
+  mutate(livability_rating = factor(livability_rating, 
+                                    levels = c("Excellent", "Good", "Fair", 
+                                               "Poor", "Very Poor", "Extremely Poor"))) %>%
+  filter(!is.na(livability_rating))
+
+final_map <- ggplot(tracts_aggregated) +
+  geom_sf(aes(fill = livability_rating), color = "white", size = 0.2) +
+  scale_fill_manual(values = rating_colors, name = "Livability Rating") +
+  theme_minimal() +
+  labs(title = "Final Neighborhood Livability Classification",
+       fill = "Livability Rating") +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 14, face = "bold"),
+    legend.text = element_text(size = 12),
+    plot.title = element_text(hjust = 0.5, size = 16, face = "bold"),
+    axis.text = element_blank(),         
+    axis.ticks = element_blank(),        
+    panel.grid = element_blank(),        
+    panel.background = element_blank(),  
+    axis.line = element_blank()          
+  )
+
+
+print(final_map)
+
+```
+
+### Part 5. Discussion (3 points)
+#### Write-up how things went. What spatial patterns do you observe and do they make sense?
+
+In the Neighborhood-Level Contributing Indicators map, the first map illustrates the accessibility of public transportation across different census tracts. It is observed that areas near the city center and major transportation hubs are marked as high accessibility (High, pink), while the outer city areas predominantly fall under low accessibility (Low, green). This pattern aligns with typical urban layouts, where city centers usually have more developed and accessible public transportation networks.
+
+The second map presents the distribution of crime rates. It shows that high crime rate areas (High, pink) are mainly concentrated in the urban core and certain southern districts, while low crime rate areas (Low, green) are primarily located on the outskirts. This pattern is consistent with the general trend of higher crime rates in central urban areas, where higher population density and economic activity may contribute to increased crime levels.
+
+The third map depicts the distribution of vacancy rates. Neighborhoods with high vacancy rates (High, pink) are mainly found in the eastern and some southern parts of the city, while areas with low vacancy rates (Low, green) are more scattered. This pattern may be influenced by factors such as urban development, housing prices, and supply-demand dynamics in the rental market. For instance, some areas may experience high vacancy rates due to urban renewal projects or economic downturns.
+
+The maps reveal several key patterns related to community livability. Public transportation accessibility is significantly higher in the city center and lower in peripheral areas, which directly impacts residents' ease of commuting and access to essential services. Crime rates are notably higher in central urban areas and certain low-income neighborhoods, while outer districts tend to experience lower crime levels. This disparity may affect residents' sense of security and overall quality of life. Additionally, housing vacancy rates appear to be influenced by economic conditions and urban renewal, with some areas experiencing higher vacancy levels, which can impact neighborhood stability and community cohesion.
+
+The final neighborhood livability map shows clear spatial patterns across Philadelphia. High-livability areas ("Excellent" and "Good", green) are mainly in the south and northwest, where low vacancy rates, low crime, and good transit access enhance living conditions. Moderate-livability areas ("Fair", yellow) act as buffers between high- and low-livability zones. Low-livability areas ("Poor", "Very Poor" and "Extremely Poor", orange, red, and blue) cluster in the central and southwestern regions, marked by higher crime, vacancy rates, and limited transit. These patterns align with known socio-economic trends, reflecting urban disparities.
+
+#### How well does your index capture what you are trying to measure and how useful do you think it is?
+
+The livability index developed in this analysis effectively captures key aspects of neighborhood quality by integrating three important indicators: crime rates, access to public amenities, and housing affordability. These indicators provide a broad yet insightful view of the relative desirability of different areas, reflecting both social and economic conditions.
+
+From a spatial perspective, the index successfully highlights disparities across different neighborhoods. Higher livability ratings are generally observed in areas with lower crime rates, better public transit access, and more affordable housing, while neighborhoods with high crime and limited public services tend to receive lower scores. This pattern aligns with expectations and validates the effectiveness of the chosen indicators.
+
+In terms of usefulness, this index can serve as a valuable tool for urban planners, policymakers, and community stakeholders to identify priority areas for investment. It provides a data-driven approach to inform decisions on infrastructure development, housing policies, and crime prevention strategies.  
+
+Additionally, the categorization into different livability levels makes the findings easily interpretable for non-technical audiences.
+
+
+#### What limitations are there to your index.
+
+Although we have chosen vacancy rate, crime rate, and transit accessibility as the core indicators for assessing neighborhood livability, which capture key aspects of urban quality of life, there are still some limitations to consider:
+
+Limitations in Indicator Coverage: While vacancy rate, crime rate, and transit accessibility significantly impact neighborhood livability, they do not fully encompass all factors that influence residents’ quality of life. For instance, education resources, healthcare services, air quality, and green space availability also play crucial roles in determining livability, yet these aspects are not included in our current evaluation framework.
+
+Issues in Weight Allocation: Currently, we assign equal weight to all three indicators, but in reality, crime rate may have a much greater impact on livability than vacancy rate or transit accessibility. For example, a high-crime area may still be considered unlivable despite having a well-connected transit system. Future research could explore more appropriate weighting methods, such as those based on resident surveys, expert evaluations, or data-driven optimization approaches, to ensure the index is more representative.

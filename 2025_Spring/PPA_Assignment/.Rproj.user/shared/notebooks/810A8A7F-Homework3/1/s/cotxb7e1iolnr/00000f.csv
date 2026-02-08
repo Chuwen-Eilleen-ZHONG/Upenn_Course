@@ -1,0 +1,6 @@
+"0","ggplot(boston_data, aes(x = rm, y = medv)) +"
+"0","  geom_point() +"
+"0","  geom_smooth(method = ""lm"", color = ""red"") +"
+"0","  labs(title = ""Relationship Between Number of Rooms and Median Home Value"")"
+"1","[38;5;255m`geom_smooth()` using formula = 'y ~ x'[39m
+"

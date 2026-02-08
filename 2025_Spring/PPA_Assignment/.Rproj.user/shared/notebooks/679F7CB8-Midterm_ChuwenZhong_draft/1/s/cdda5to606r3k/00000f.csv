@@ -1,0 +1,19 @@
+"0","mae <- mean(test_filtered$price_abs_error, na.rm = TRUE)
+rmse <- sqrt(mean(test_filtered$price_error^2, na.rm = TRUE))
+r_squared <- summary(model1)$r.squared
+mae
+"
+"1","[1]"
+"1"," 125908.3"
+"1","
+"
+"0","rmse"
+"1","[1]"
+"1"," 233332.3"
+"1","
+"
+"0","r_squared"
+"1","[1]"
+"1"," 0.6067954"
+"1","
+"

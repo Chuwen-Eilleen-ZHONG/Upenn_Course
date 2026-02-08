@@ -1,0 +1,587 @@
+---
+title: "Midterm - Model for Home Prices in Charlotte"
+author: "Chuwen Zhong"
+date: "2025-03-09"
+output:
+  html_document: 
+    theme: "flatly"
+    highlight: tango
+---
+
+```{r setup, include=FALSE, message=FALSE}
+library(dplyr)
+library(sf)
+library(ggplot2)
+library(corrplot)
+library(patchwork)
+library(units)
+library(fastDummies)
+library(tidycensus)
+library(stargazer)
+library(car)
+library(MASS)
+library(reshape2)
+library(viridis) 
+library(gridExtra)
+library(caret)
+library(spdep)
+library(knitr)
+library(tidyr)
+options(scipen=999)
+```
+
+## **Introduction**
+This report aims to offer a comprehensive housing price prediction model for the city of Charlotte, NC. Housing prices are influenced by multiple factors, which are reflected by characteristics of houses, social factors, environmental factors, and geographic factors, among others. In the context of the hedonic pricing model, house prices can be deconstructed into three major factors: physical characteristics, public services and amenities, and spatial processes, namely that house prices tend to cluster within certain regions or districts. For instance, housing prices can be explained by attributes such as the number of bedrooms, the presence of a pool, and nearby crime rates. Thus, this report analyzes a variety of datasets, including property sales in Charlotte and neighborhood information, to better understand the contributing factors to housing prices.
+
+This report employs geospatial analysis and machine learning techniques to explore the dynamics of housing prices in Charlotte. The Ordinary Least Squares (OLS) regression analysis is used to build a predictive model for housing prices. However, accurately predicting housing prices is complex due to the multitude of variables involved. Many variables within the dataset demonstrate weak relationships with housing prices, making it challenging to improve the accuracy of the regression models.
+
+To address these challenges, the project involved iterative model processing. By comparing these models, we aim to identify which features have the most significant impact on housing prices. Furthermore, the project also conducted model diagnostics and examined model performance metrics.
+
+Finally, the results from the regression analysis, combined with the accuracy metrics, provide insights into the factors affecting housing prices in Charlotte. By comparing the results from the two regression models, we conclude that spatial location influences housing prices in Charlotte. This reinforces the idea that location is a key factor in accurately predicting housing prices.
+
+**Provides a brief overview of the methods for data collection**  
+
+The data for this model primarily comes from property sales data in Charlotte and open data portals. The property sales data includes key physical characteristics of the houses, such as heated area, number of bedrooms and bathrooms, and the presence of central air conditioning, which are believed to influence housing prices. Spatial features, including the distance to schools, parks, and crime 
+count, are sourced from open data portals and represent social and geographic factors contributing to the model.
+
+## **1.Data Collection & Exploration**
+**1.Load & Clean Data**
+```{r load, message=FALSE,include=FALSE}
+sale<-st_read("../Data/studentData.geojson") #Import house price data
+school<-st_read("../Data/Schools_(points).geojson") #Import school location data
+park<-st_read("../Data/Park_Boundaries.geojson") # Import park boundaries data
+incidents<-st_read("../Data/CMPD_Incidents.geojson") # Import crime data
+```
+
+**2. Feature Engineering**
+```{r adding new variables, message=FALSE,results="hide"}
+# Transform skewed variables if necessary (e.g., log(price))
+hist(sale$price) # sale$price not normal distributed
+sale$log_price<-log(sale$price) #log transform
+hist(sale$log_price) 
+
+# Create new spatial features (distance to parks, crime rates, etc.)
+charsale<-sale %>% 
+  filter(city=="CHARLOTTE") %>% 
+  st_transform(crs=2263)
+
+sum(is.infinite(charsale$log_price)) # 67 infinite in charsale$log_price
+sum(is.na(charsale$log_price)) # no NA in charsale$log_price
+
+charsale <- charsale %>%
+  filter(is.finite(log_price)) # Remove the Inf values from log_price
+
+# create variable for housing age
+charsale$age<-2025 - charsale$yearbuilt
+charsale <- charsale %>%
+  filter(age < 1000)
+
+#create new geographic variables
+# 1) The number of schools within a 15-minute walking radius of the property.
+school<-school %>% 
+  st_transform(crs=2263)
+
+charsale$walk_buffer <- st_buffer(charsale$geometry, dist = 4100)
+charsale$school_count <- st_intersects(charsale$walk_buffer, school$geometry, sparse = FALSE) %>%
+  rowSums()
+
+# 2) The distance from the property to the nearest park boundary.
+park<-park %>% 
+  st_transform(crs=2263)
+
+nearest_park_index <- st_nearest_feature(charsale$geometry, park$geometry)
+charsale$nearest_park_id <- nearest_park_index
+charsale$dist_to_nearest_park <- st_distance(
+  charsale$geometry, 
+  park$geometry[charsale$nearest_park_id], 
+  by_element = TRUE
+)
+
+# 3) The number of criminal records within a 5-minute walking radius of the property.
+incidents <- st_transform(incidents, crs = 2263)
+
+Crimes <- incidents %>%
+  filter(HIGHEST_NIBRS_DESCRIPTION %in% c(
+    "Murder",
+    "Negligent Manslaughter",
+    "Justifiable Homicide",
+    "Aggravated Assault",
+    "Kidnapping",
+    "Forcible Rape",
+    "Forcible Fondling",
+    "Forcible Sodomy",
+    "Sexual Assault With Object",
+    "Human Trafficking, Commercial Sex Acts",
+    "Human Trafficking, Involuntary Servitude"
+  ))
+
+charsale$walk_buffer5min <- st_buffer(charsale$geometry, dist = 1320)
+charsale$crime_count <- st_intersects(charsale$walk_buffer5min, Crimes$geometry, sparse = FALSE) %>%
+  rowSums()
+
+
+# Consider adding interaction terms (e.g., house size × land area), dummy variables, and engineered categorical variables (castle!).
+# 1) interaction terms: heatedarea * bedrooms 
+charsale$areabed<-charsale$heatedarea * charsale$bedrooms
+charsale <- charsale %>%
+  mutate(actype_grouped = case_when(
+    actype == "AC-CENTRAL" ~ "CENTRAL_AC",
+    actype %in% c("AC-NONE", "HEAT - NONE") ~ "NO_AC",
+    TRUE ~ "OTHER_AC"
+  ))
+
+# 2) Dummy variables: Central air conditioning / No air conditioning / Other air conditioning
+charsale <- charsale %>%
+  mutate(has_central_ac = ifelse(actype_grouped == "CENTRAL_AC", 1, 0),
+         has_no_ac = ifelse(actype_grouped == "NO_AC", 1, 0),
+         has_other_ac = ifelse(actype_grouped == "OTHER_AC", 1, 0))
+
+# 3) Categorical variables: bldggrade (Housing quality)
+charsale <- charsale %>%
+  mutate(
+    bldggrade_group = case_when(
+      bldggrade == "AVERAGE"    ~ "AVERAGE",    
+      bldggrade == "GOOD"       ~ "GOOD",       
+      bldggrade == "VERY GOOD"  ~ "VERY_GOOD",  
+      bldggrade %in% c("CUSTOM", "EXCELLENT") ~ "HIGH_OTHER",  
+      bldggrade %in% c("FAIR", "MINIMUM")      ~ "LOW_OTHER",   
+      TRUE                      ~ NA_character_  
+    )
+  )
+charsale <- charsale %>%
+  mutate(
+    bldggrade_group_GOOD = ifelse(bldggrade_group == "GOOD", 1, 0),
+    bldggrade_group_VERY_GOOD = ifelse(bldggrade_group == "VERY_GOOD", 1, 0),
+    bldggrade_group_HIGH_OTHER = ifelse(bldggrade_group == "HIGH_OTHER", 1, 0),
+    bldggrade_group_LOW_OTHER = ifelse(bldggrade_group == "LOW_OTHER", 1, 0)
+  )
+
+```
+
+**3. Summary Statistics & Correlations**
+```{r a correlation matrix,message=FALSE}
+# Generate a correlation matrix to explore relationships.
+ # select vars
+charsale$dist_to_nearest_park <- as.numeric(charsale$dist_to_nearest_park)
+charsale_selected <- charsale %>%
+  dplyr::select(log_price, heatedarea, bedrooms, fullbaths, units, areabed, age,school_count, dist_to_nearest_park, crime_count, 
+                has_central_ac, has_no_ac, bldggrade_group_VERY_GOOD) %>% 
+  st_drop_geometry()
+
+# Presents a comprehensive table of summary statistics
+summary_stats <- as.data.frame(sapply(charsale_selected, function(x) {
+  if (is.numeric(x)) {
+    c(
+      N = sum(!is.na(x)), 
+      Mean = mean(x, na.rm = TRUE), 
+      `St. Dev.` = sd(x, na.rm = TRUE), 
+      Min = min(x, na.rm = TRUE), 
+      Max = max(x, na.rm = TRUE)
+    )
+  } else {
+    c(N = sum(!is.na(x)), Mean = NA, `St. Dev.` = NA, Min = NA, Max = NA)
+  }
+}))
+
+summary_stats <- t(summary_stats)
+summary_stats <- as.data.frame(summary_stats)
+colnames(summary_stats) <- c("N", "Mean", "St. Dev.", "Min", "Max")
+kable(summary_stats, format = "markdown", digits = 3)
+
+# create correlation matrix
+cor_matrix <- cor(charsale_selected, use = "complete.obs",method = "pearson")
+print(cor_matrix)
+
+# Plot a correlation heatmap
+cor_melted <- melt(cor_matrix)
+ggplot(cor_melted, aes(Var2, Var1, fill = value)) +
+  geom_tile(color = "white") +  
+  geom_text(aes(label = round(value, 2)), color = "black", size = 2) +  
+  scale_fill_viridis(option = "C", limits = c(-1, 1)) +  
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+        axis.text.y = element_text(size = 10)) +
+  labs(title = "Correlation Across Numeric Variables",
+       fill = "Corr")  
+```
+
+The correlation matrix highlights several key relationships. First, there is a very strong positive correlation between heated area and area of bedrooms (0.93), indicating that larger homes generally have more bedrooms. Similarly, log price shows a positive correlation with heated area (0.71), suggesting that larger houses tend to have higher prices. Another important finding is the positive correlation between log price and building grade (0.41), which indicates that higher-quality homes are priced higher. On the other hand, crime count has a negative correlation with log price (-0.30), meaning that areas with higher crime rates generally have lower housing prices.
+
+```{r four scatterplots,message=FALSE,results="hide"}
+#Include four scatterplots of home prices vs. key predictors (including at least two new spatial variables).
+
+# home price vs. heatedarea
+p1 <- ggplot(charsale, aes(x = heatedarea, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +  
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) +
+  labs(title = "A. Heated Area vs. Home Price", 
+       x = "Heated Area (sq ft)", 
+       y = "Log Home Price")
+
+# home price vs. fullbaths
+p2 <- ggplot(charsale, aes(x = fullbaths, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "B. Full Baths vs. Home Price", 
+       x = "Number of Full Baths", 
+       y = "Log Home Price")
+
+#home price vs. dist_to_nearest_park
+p3 <- ggplot(charsale, aes(x = dist_to_nearest_park, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "C. Distance to Nearest Park vs. Home Price", 
+       x = "Log Distance to Nearest Park (meters)", 
+       y = "Log Home Price")
+
+#home price vs. count of shcool within 15min walkshed
+p4 <- ggplot(charsale, aes(x = school_count, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "D. Number of Schools Nearby vs. Home Price", 
+       x = "Number of Schools", 
+       y = "Log Home Price")
+
+#home price vs. count of crimes within 5min walkshed
+p5 <- ggplot(charsale, aes(x = crime_count, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "E. Number of crimes Nearby vs. Home Price", 
+       x = "Number of crimes", 
+       y = "Log Home Price")
+
+#home price vs. age
+p6 <- ggplot(charsale, aes(x = age, y = log_price)) +
+  geom_point(alpha = 0.2, color = "#FF8C42") +
+  geom_smooth(method = "lm", color = "#1E3A8A", se = FALSE) + 
+  labs(title = "F. Built Age vs. Home Price", 
+       x = "Built Age", 
+       y = "Log Home Price")
+
+
+
+final_plot <- (p1 | p2 | p3) / (p4 | p5 | p6)
+
+
+final_plot
+
+```
+ 
+The first plot illustrates a strong positive correlation between heated area and home price: as the heated area increases, the home price also increases. Similarly, plot B shows a positive relationship between the number of full bathrooms and home price, indicating that homes with more bathrooms are typically more expensive. However, plot C reveals a weakly positive relationship between distance to the nearest park and home price, suggesting that the proximity to parks has a minimal impact on pricing.
+
+Plot D demonstrates that the number of schools nearby has little to no effect on home prices, as evidenced by the horizontal trend in the scatterplot. Conversely, plot E shows a negative correlation between number of crimes nearby and home price: areas with more crime tend to have lower home prices. Finally, plot F shows a weakly negative relationship between house age and home price, indicating that older houses generally have lower prices, though the effect is not very strong.
+
+In summary, the most significant relationships with home prices are found in the heated area, number of full bathrooms, and number of crimes nearby, while factors like number of schools nearby and house age appear to have a weaker or negligible impact on pricing.
+
+**4.Mapping**
+```{r Create one map of home prices, message=FALSE,results="hide"}
+# Create one map of home prices.
+Charlotte <- get_acs(
+  geography = "tract",
+  variables = "B25077_001",
+  state = "NC",
+  year = 2021,
+  geometry = TRUE
+) %>% 
+  filter(grepl("Mecklenburg", NAME))
+
+Charlotte<-Charlotte %>% 
+  st_transform(crs = 2263)
+
+# 直接用price点数据
+price_breaks <- quantile(charsale$price, probs = seq(0, 1, length.out = 6), na.rm = TRUE)
+
+charsale$price_category <- cut(charsale$price,
+                               breaks = price_breaks,
+                               labels = paste0("$", round(price_breaks[-1], 0)),  
+                               include.lowest = TRUE)
+
+ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  # 底图
+  geom_sf(data = charsale, aes(color = price_category), alpha = 0.4, size = 1, shape = 16) +  # 实心点
+  scale_color_manual(name = "Home Price",
+                     values = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027")) +
+  labs(title = "Home Prices in Charlotte",
+       subtitle = "Each point represents a home sale",
+       caption = "Data: ACS 2021 & Local Sales") +
+  theme_void()
+```
+  
+From the map, it is evident that higher-priced homes are more concentrated in certain areas, particularly in the southern and western parts of Charlotte, while lower-priced homes are scattered across the northern and central areas. This pattern could indicate the presence of wealthier neighborhoods in the southern and western parts of the city.
+
+```{r Create three maps of independent variables,results="hide"}
+# Create three maps of independent variables
+p_baths <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") + 
+  geom_sf(data = charsale, aes(color = fullbaths), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Full Baths") +
+  labs(title = "Full Baths",
+       caption = "Data: Local Sales") +
+  theme_void()+
+  theme(plot.title = element_text(size = 10))
+
+p_heatedarea <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = heatedarea), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Heated Area (sq ft)") +
+  labs(title = "Heated Area",
+       caption = "Data: Local Sales") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_age <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = age), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Age") +
+  labs(title = "Building Age",
+       caption = "Data: Local Sales") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_crime <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = crime_count), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Crime Count") +
+  labs(title = "Crime Incidents",
+       caption = "Data: Local Sales & Crime Reports") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_school <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = school_count), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Schools Nearby") +
+  labs(title = "Schools Nearby",
+       caption = "Data: Local Sales & School Dept.") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+p_park <- ggplot() +
+  geom_sf(data = Charlotte, fill = "gray90", color = "black") +  
+  geom_sf(data = charsale, aes(color = dist_to_nearest_park), alpha = 0.7, size = 1) +  
+  scale_color_gradientn(colors = c("#083D77", "#67A9CF", "#FEE08B", "#F07C4A", "#D73027"),
+                        name = "Distance to Park") +
+  labs(title = "Nearest Park",
+       caption = "Data: Local Sales & Parks Dept.") +
+  theme_void()+
+    theme(plot.title = element_text(size = 10))
+
+
+p_baths
+p_heatedarea
+p_age
+p_crime
+p_school
+p_park
+
+grid.arrange(p_baths, p_heatedarea, 
+             p_age, p_crime, 
+             p_school, p_park, 
+             ncol = 2) 
+```
+
+
+**Full Baths:** 
+Areas with more full baths (red) are concentrated in the southern and western parts of Charlotte.
+The central and northern parts have homes with fewer full baths (blue and light blue), indicating that smaller homes may be more common in these regions.  
+
+**Building Age:** 
+The areas in red represent buildings that are over 100 years old, which are mostly concentrated in the central part of Charlotte, particularly in older neighborhoods. The blue areas indicate newer buildings, generally found in the outer neighborhoods and newer developments, particularly in the southern and western parts of the city.  
+
+**Heated Area (sq ft):** 
+Homes with larger heated areas (red, over 5,000 sq ft) are mostly concentrated in the southern and western parts of the city. The northern and central areas generally have smaller homes, as represented by the blue color, indicating homes with less than 2,500 sq ft of heated area.  
+
+**Crime Incidents:** 
+The red areas in the central region indicate neighborhoods with the highest crime counts, with areas around the city center and its immediate surroundings having more incidents. The blue areas represent regions with lower crime counts, typically located in the outer and suburban parts of the city.  
+
+**Schools Nearby:** 
+The red areas in the central part of the city indicate neighborhoods with a higher concentration of schools nearby, particularly around the city center. The blue areas represent regions with fewer schools nearby, typically in the outer and suburban parts of Charlotte.  
+
+**Nearest Park and Distance to Park:** 
+The blue areas indicate neighborhoods that are closer to parks, typically found in the central and surrounding parts of the city. The red areas represent regions that are farther from parks, mainly in the outer, suburban parts of Charlotte.  
+
+
+## **2.Model Building & Evaluation**
+**1.Train-Test Split**
+```{r training and test}
+# plit data into training (80%) and testing (20%) sets.
+set.seed(42)
+
+train_indices <- createDataPartition(charsale$price_category, p = 0.8, list = FALSE)
+
+train <- charsale[train_indices, ]
+train <- train[!is.na(train$log_price) & !is.infinite(train$log_price), ]
+train$log_price <- log(train$price)
+train$has_central_ac <- as.factor(train$has_central_ac)
+train$bldggrade_group_VERY_GOOD <- as.factor(train$bldggrade_group_VERY_GOOD)
+
+test <- charsale[-train_indices, ]
+test$has_central_ac <- factor(test$has_central_ac, levels = levels(train$has_central_ac))
+test$bldggrade_group_VERY_GOOD <- factor(test$bldggrade_group_VERY_GOOD, levels = levels(train$bldggrade_group_VERY_GOOD))
+```
+
+
+**2.Modeling: Iteratively work on running your OLS model - adding variables and evaluating diagnostics. We don't have to see every iteration! But for your final model:**
+```{r}
+model1 <- lm(log_price ~ heatedarea+fullbaths+units+school_count+has_central_ac+bldggrade_group_VERY_GOOD+crime_count+age+bedrooms,
+                data = train)
+summary(model1)
+stargazer(model1, type = "text", title = "regressioin model 1 summary", digits = 4)
+```
+
+**Discuss coefficients and model fit**  
+
+The regression model analyzes the factors influencing house prices (log_price). Key factors like heated area, full bathrooms, and school count positively impact house prices, with heated area increasing the log price by 0.00031 per square foot, and each additional full bathroom increasing the log price by 0.1222. Units (likely multi-family properties) have a negative impact, decreasing the log price by 0.1596 for each additional unit. Crime rate negatively affects property values, reducing the log price by 0.0030 for each crime incident. Homes with central air conditioning and in the VERY GOOD building grade group have significantly higher prices, with log price increases of 0.1599 and 0.3243, respectively. Interestingly, older homes tend to have a slightly higher log price, increasing by 0.0050 for each year of age, while having more bedrooms slightly decreases the price by 0.0284 per bedroom.
+
+The model explains about 60.7% of the variance in house prices (R-squared value), which is a good fit for real estate data, though 39.3% of the variance remains unexplained. The residual standard error is 0.3632, indicating that predictions are fairly close to actual values. The F-statistic of 4157.22 with a p-value less than 0.0001 confirms that the model is highly significant, and the predictors collectively have strong explanatory power.
+
+
+**Show and interpret basic model diagnostics**
+```{r basic model diagnostics}
+plot(model1)
+vif_values <- vif(model1)
+print(vif_values)
+
+step_model <- stepAIC(model1, direction = "both")
+summary(step_model)
+
+
+ggplot(data.frame(residuals = resid(model1)), aes(x = residuals)) +
+  geom_histogram(binwidth = 0.1, fill = "#F07C4A", color = "black", alpha = 0.7) +
+  labs(title = "Histogram of Residuals", x = "Residuals", y = "Count")
+```
+**Discuss the Model diagnostics**  
+
+The Residuals vs Fitted plot shows that the residuals are randomly scattered around the zero line, indicating no systematic errors in the model, which aligns with the assumptions of linearity and homoscedasticity (constant variance of residuals). However, there is slight curvature in the plot, which could suggest that some relationships between predictors and the dependent variable are nonlinear and not fully captured by the model.  
+
+The Q-Q plot reveals that the residuals are approximately normally distributed, with most points aligning along the straight line. However, there are some deviations in the tails, particularly on the right side, suggesting the presence of outliers or extreme values that could affect the reliability of the coefficient estimates.  
+
+The Scale-Location plot shows the square root of standardized residuals against the fitted values, which helps assess the assumption of homoscedasticity. The spread of residuals indicates no severe funneling effect, but there is a slight upward trend, suggesting some degree of heteroscedasticity, meaning the assumption of constant variance might not be fully met.  
+
+The Residuals vs Leverage plot shows that there are some data points with high leverage, such as points 9573, 8335, and 23421, which are farther from the rest of the points. These points might be outliers or influential observations that could disproportionately affect the model's coefficients and predictions. Further investigation of these points is necessary to ensure they are not unduly influencing the results.  
+
+The Histogram of Residuals indicates that the residuals are approximately normally distributed and symmetrically centered around zero, confirming that the residuals are well-behaved.
+
+**Report Mean Absolute Error (MAE), RMSE, and R².**
+```{r Mean Absolute Error (MAE), RMSE, and R²}
+test <- test %>%
+  mutate(
+    log_price_pred = predict(model1, newdata = test),
+    log_price_error = log_price - log_price_pred,
+    log_price_abs_error = abs(log_price_error)
+  ) %>%
+  filter(!is.na(log_price_error) & !is.infinite(log_price_error))
+
+test<-test %>% 
+  mutate(
+    price_error= price - exp(log_price_pred), 
+    #Calculate the error between the predicted price and the actual price.
+    price_abs_error=abs(price_error)
+    # Calculate the absolute value of the price error
+  )
+
+test_filtered <- test %>%
+  filter(exp(log_price_pred) < 5000000) # remove extreme values
+
+mae <- mean(test_filtered$price_abs_error, na.rm = TRUE)
+rmse <- sqrt(mean(test_filtered$price_error^2, na.rm = TRUE))
+r_squared <- summary(model1)$r.squared
+mae
+rmse
+r_squared
+```
+
+The Mean Absolute Error (MAE) is calculated at 125,908.3, indicating that, on average, the model's predictions are off by approximately this amount. 
+
+The Root Mean Squared Error (RMSE) is 233,332.3, which reflects the typical size of the prediction errors. RMSE penalizes larger errors more heavily, meaning that this value suggests the presence of some significant prediction errors.
+
+The R-squared value is 0.607, meaning that the model explains about 60.7% of the variation in home prices. This indicates that while the model does a reasonable job of capturing the main trends in the data, there is still 39.3% of the variability in housing prices that the model does not explain, suggesting that there are other important factors not yet incorporated.
+
+## **3. Spatial Analysis & Residual Diagnostics**
+**1.Residual Analysis**
+```{r Plot predicted vs. observed prices}
+# Plot predicted vs. observed prices.
+ggplot(test_filtered, aes(x = price, y =  exp(log_price_pred))) +
+  geom_point(alpha = 0.5) +  
+  geom_abline(intercept = 0, slope = 1, color = "#F07C4A", linetype = "dashed") + 
+  labs(title = "Predicted vs. Observed Prices",
+       x = "Observed Price",
+       y = "Predicted Price") +
+  theme_minimal()
+
+```
+
+Most of the data points in the scatter plot are clustered along the diagonal line, indicating that the model’s predictions are close to the actual observed prices for many homes. As observed prices increase, the predicted prices also rise, showing that the model successfully predicts higher prices for more expensive homes. However, there are noticeable deviations, especially for lower-priced homes, where the model tends to underestimate the prices. Additionally, a few outliers are scattered far from the diagonal line, particularly among higher-priced homes, suggesting extreme cases where the model's predictions significantly diverge from actual values.
+
+```{r residuals by neighborhood}
+# map of residuals
+test_filtered <- test_filtered %>%
+  mutate(residuals = price - exp(log_price_pred))
+p_residuals<-ggplot() +
+  geom_sf(data = Charlotte, fill = "grey90", color = "white") +  
+  geom_sf(data = test_filtered, aes(color = residuals), size = 1, alpha = 0.2) + 
+scale_color_gradient2(low = "#003366", mid = "#FFFF00", high = "#FF0000", midpoint = 0) +  
+  labs(title = "Residuals Mapped by Neighborhood",
+       subtitle = "Blue = Overestimated, Red = Underestimated",
+       color = "Residuals") +
+  theme_void()
+p_residuals
+```
+
+The map shows that most neighborhoods are shaded in yellow, indicating small residuals and suggesting that the model's predictions are generally accurate. Blue areas, representing overestimated prices, are sparse and found in specific neighborhoods. Red areas, representing underestimated prices, also appear in certain regions, indicating that the model tends to underestimate prices in those areas.
+
+**2.Spatial Autocorrelation of Residuals**
+```{r Compute Moran’s I to test for spatial autocorrelation.}
+test_sf <- test_filtered%>% filter(!is.na(residuals))
+coords_test <- st_coordinates(test_sf) 
+
+neighborList_test <- knn2nb(knearneigh(coords_test, k = 5))  
+spatialWeights_test <- nb2listw(neighborList_test, style = "W")
+
+test_sf <- test_sf %>%
+  mutate(lagPriceError = lag.listw(spatialWeights_test, residuals))
+
+ggplot(test_sf, aes(x = lagPriceError, y = residuals)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE, color = "#F07C4A") + 
+  labs(title = "Spatial Lag of Residuals",
+       x = "Spatially Lagged Residuals",
+       y = "Residuals") +
+  theme_minimal()
+
+moranTest <- moran.test(test_sf$residuals, spatialWeights_test)
+print(moranTest)
+```
+
+The Moran’s I test for spatial autocorrelation in residuals returned a Moran I statistic of 0.3208, with a p-value less than 0.00000000000000022, suggesting moderate positive spatial autocorrelation and high statistical significance. The scatter plot illustrates the relationship between residuals and their spatial lag (residuals of neighboring observations). The upward sloping orange line indicates a positive relationship, with residuals having similar values when neighboring observations share a similar spatial lag. This further supports the Moran’s I test result, showing that spatially lagged residuals influence the current residuals.
+
+**If Moran’s I is significant, discuss why location affects residuals.**  
+
+If Moran’s I is significant, as indicated by a Moran I statistic of 0.3208 and a highly significant p-value, it suggests that the residuals of the model exhibit spatial autocorrelation. In other words, the errors in the predicted prices are not randomly distributed across space but are instead clustered in certain areas. This indicates that location plays a key role in affecting the model's residuals, and there are spatial patterns that the model may not have fully accounted for.
+
+Location can affect the residuals for several reasons. Spatial dependence in housing markets is one key factor, as housing prices are often influenced by local factors like proximity to schools, parks, crime rates, and economic conditions, which vary from area to area. These local factors might not be fully captured by the model, leading to errors that are correlated with geographic proximity. For example, properties in the same neighborhood or nearby areas may share similar characteristics, such as school quality or access to amenities, which could lead to similar residuals.
+
+Another factor is unobserved spatial factors. The model may not include important spatially relevant variables, such as neighborhood-level economic conditions, local development trends, or regional policy effects. When these factors are missing, the model struggles to explain all the variations in house prices, leaving residuals that exhibit spatial correlation.
+
+Additionally, the spatial clustering of high or low residuals can be observed, where areas with overestimated house prices tend to be near other areas with similar overestimations, and similarly for underestimations. This clustering highlights that geographic patterns are influencing the model's prediction errors. Finally, neighborhood characteristics can play a significant role; if the model fails to capture the effects of factors like neighborhood desirability or gentrification, the residuals will reflect these spatial patterns. As a result, the model may overestimate or underestimate prices in certain areas, further contributing to the spatial autocorrelation in the residuals.
+
+**Explore potential improvements to address spatial dependence.**  
+
+To address spatial dependence and improve the model, several potential enhancements can be made. One approach is to incorporate spatially explicit variables into the model, such as including spatial lag terms or spatial error terms. This would allow the model to account for the influence of neighboring properties on house prices, improving the predictions by capturing the spatial correlation in the residuals. For instance, spatial lag models can directly model the relationship between a property’s price and the prices of neighboring properties, while spatial error models can account for spatial autocorrelation in the error terms, which could enhance the model’s accuracy.
+
+Another improvement is to include more neighborhood-level features, such as local economic conditions, development trends, or access to amenities. These factors might not be fully represented in the current model but could significantly influence property prices and reduce the residual spatial autocorrelation. Furthermore, geospatial analysis techniques such as geographically weighted regression (GWR) can be applied to capture spatially varying relationships across different regions. This method allows for localized estimation of the relationship between the predictors and house prices, addressing regional differences in the data.
+
+**Interpretation & Limitations**  
+
+While the model provides valuable insights into the factors influencing house prices, it has several limitations. First, the model assumes linear relationships between the predictors and house prices, which may not capture more complex interactions or non-linear relationships. If important non-linear relationships exist, the model might not fully represent them, potentially leading to inaccurate predictions.
+
+Additionally, the Moran’s I test indicates that the residuals exhibit spatial autocorrelation, meaning that location-based factors are not entirely accounted for. This spatial dependence could affect the accuracy of predictions, particularly for properties located near each other, as nearby properties may share similar characteristics that the model does not capture.
+
+Another limitation is the possibility of omitted variable bias. Important variables, such as neighborhood-level economic conditions or specific amenities, might be missing from the model, leading to biased estimates if these factors significantly influence house prices. Without these variables, the model may not explain all of the price variation.
+
+The model also faces a risk of overfitting, especially with a large number of predictors, some of which might not be as relevant. While the model explains a significant portion of the variance, further validation, such as cross-validation, would be necessary to ensure it generalizes well to new data and avoids overfitting to the training data.

@@ -1,0 +1,2 @@
+"0","# Transform skewed variables if necessary (e.g., log(price))"
+"0","hist(sale$price) # sale$price not normal distributed"

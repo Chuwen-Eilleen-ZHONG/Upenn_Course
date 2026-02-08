@@ -1,0 +1,26 @@
+"0","ride.panel <- "
+"0","  dat_census %>%"
+"0","  mutate(Trip_Counter = 1) %>%"
+"0","  right_join(study.panel) %>% "
+"0","  group_by(interval60, start_station, Origin.Tract, from_longitude, from_latitude) %>%"
+"0","  summarize(Trip_Count = sum(Trip_Counter, na.rm=T)) %>%"
+"0","  left_join(weather.Panel) %>%"
+"0","  ungroup() %>%"
+"0","  filter(is.na(start_station) == FALSE) %>%"
+"0","  mutate(week = week(interval60),"
+"0","         dotw = wday(interval60, label = TRUE)) %>%"
+"0","  filter(is.na(Origin.Tract) == FALSE)"
+"1","[38;5;255mJoining with `by = join_by(start_station, interval60,
+Origin.Tract, from_longitude, from_latitude)`[39m
+"
+"1","[38;5;255m`summarise()` has grouped output by 'interval60',
+'start_station', 'Origin.Tract', 'from_longitude'. You can
+override using the `.groups` argument.[39m
+"
+"1","[38;5;255mJoining with `by = join_by(interval60)`[39m
+"
+"0","ride.panel <- "
+"0","  left_join(ride.panel, phillycensus %>%"
+"0","              as.data.frame() %>%"
+"0","              select(-geometry), by = c(""Origin.Tract"" = ""GEOID""))"
+"0",""

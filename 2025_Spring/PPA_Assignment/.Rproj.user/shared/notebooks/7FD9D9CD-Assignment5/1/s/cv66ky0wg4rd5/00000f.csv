@@ -1,0 +1,52 @@
+"0","# Import Indego data (2024 OCT-DEC)"
+"0","station_status<-st_read(""https://bts-status.bicycletransit.workers.dev/phl"")"
+"1","Reading layer `"
+"1","phl"
+"1","' from data source "
+"1","
+"
+"1","  "
+"1","`"
+"1","https://bts-status.bicycletransit.workers.dev/phl"
+"1","' "
+"1","
+"
+"1","  "
+"1","using driver `"
+"1","GeoJSON"
+"1","'"
+"1","
+"
+"1","Simple feature collection with 264 features and 33 fields"
+"1","
+"
+"1","Geometry type: POINT
+"
+"1","Dimension:     XY
+"
+"1","Bounding box:  "
+"1","xmin: -75.2387 ymin: 39.88994 xmax: -75.12157 ymax: 40.02796"
+"1","
+"
+"1","Geodetic CRS:  WGS 84
+"
+"0","biketrip<-read_csv(""../Assignment 5/Data/indego-trips-2024-q4/indego-trips-2024-q4.csv"")"
+"1","[1mRows: [22m[34m299121[39m [1mColumns: [22m[34m15[39m
+"
+"1","[36m──[39m [1mColumn specification[22m [36m──────────────────────────────────────────[39m
+[1mDelimiter:[22m "",""
+[31mchr[39m (6): start_time, end_time, bike_id, trip_route_category, p...
+[32mdbl[39m (9): trip_id, duration, start_station, start_lat, start_lo...
+"
+"1","
+[36mℹ[39m Use `spec()` to retrieve the full column specification for this data.
+[36mℹ[39m Specify the column types or set `show_col_types = FALSE` to quiet this message.
+"
+"0","dat <- biketrip %>% "
+"0","  mutate("
+"0","    interval60 = floor_date(mdy_hm(start_time), unit = ""hour""),"
+"0","    interval15 = floor_date(mdy_hm(start_time), unit = ""15 mins""),"
+"0","    week = week(interval60),"
+"0","    dotw = wday(interval60, label = TRUE)"
+"0","  )"
+"0",""
